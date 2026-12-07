@@ -223,6 +223,13 @@ static void enter_town(){
 }
 static void enter_run(){
     if(lobby_id&&!hosting)return;
+    // lockstep with guests in the lobby: START begins the shared run on every copy at once (ls_net.h). The seats'
+    // characters are checked and the missing ones rolled here, and the final roster goes out before GO.
+    if(ls_online&&lobby_id&&hosting&&[]{for(auto &p:peers)if(p.connection&&p.session.phase==drnet::Phase::Ready)return true;return false;}()){
+        if(!freeze_party())return;
+        party_active=false; // (the host-streaming run isn't used; the copies run the game themselves)
+        lsnet::host_start_new();return;
+    }
     clean_title_history();
     if(lobby_id&&hosting){uint8_t setup=6;broadcast(Type::Activity,&setup,1);setup_announced=true;} // guests: waiting screen
     FN(0x471fe0,void,void)();
@@ -285,7 +292,19 @@ static uint64_t friend_page_ids[5];
 static int friend_page;
 static void party_number(void *vm){
     int op=FN(0x425560,int,void*)(vm);
-    if(!drlocal::guest_console_allows(op,lobby_id&&!hosting,console_captures())){
+    // a lockstep new run (start-game1): every copy recruits the lobby seats' characters, from the same seat list
+    if(lsnet::start_new&&(lsnet::loading||(lsnet::active&&!lsnet::over))&&(op==12||op==13||op==14)){
+        int arg=FN(0x425560,int,void*)(vm),result=0;
+        if(op==14)result=1;
+        else if(arg>=0&&arg<lsnet::players&&occupied(arg)){
+            if(op==12)result=1;
+            else{int id=FN(0x429a10,int,void)();if(id>0)apply_character(FN(0x428ae0,uint8_t*,int)(id),seats[arg].character,true);result=id;}
+        }
+        FN(0x424b00,void,void*,int)(vm,result);return;
+    }
+    // in a lockstep run every copy answers like the offline word (2drop 0): the scripts that ask whether this
+    // copy is the party's host or a guest would otherwise run different game code on different copies
+    if(!drlocal::guest_console_allows(op,lobby_id&&!hosting,console_captures())||lsnet::loading||(lsnet::active&&!lsnet::over)){
         if(op==53)FN(0x425670,const char*,void*)(vm);
         else FN(0x425560,int,void*)(vm);
         if(op==54)FN(0x424b80,void,void*,const char*)(vm,"");

@@ -44,6 +44,8 @@ static bool receive_return(unsigned action){
 static bool receive_activity(unsigned activity){
     if(hosting||activity>6)return false;
     if(activity==6){host_setting_up=!party_active;return true;} // the host is in the start menus
+    // lockstep: the host's run comes as a save and GO (ls_net.h), not as host streaming
+    if(ls_online&&(activity==1||activity==2)){host_setting_up=false;set_status("The host is starting the run.");return true;}
     host_setting_up=false;
     if(activity==5){leave();set_status("The host removed you from the lobby.");return true;}
     if(activity==3||activity==4){

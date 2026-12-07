@@ -183,6 +183,8 @@ static Peer *unused(){for(auto &p:peers)if(!p.connection)return &p;return nullpt
 static SteamAPICall_t pending_call;
 static int pending_kind,command;
 static bool hosting,started,available,net_debug_overlay;
+// Lockstep is how this mod plays online (DRTC_HOST_STREAM=1: the main mod's host streaming instead, for comparison)
+static const bool ls_online=!getenv("DRTC_HOST_STREAM");
 static bool private_lobby_created,private_listener_created;
 static drnet::Access access;
 
@@ -346,7 +348,7 @@ static void ls_experiment_frame(uint32_t frame){
 // The sync point: a native the load handler calls right before the save loads, the same step of the same frame on
 // every copy. It pins the RNG and starts the virtual clock. (The VM is rebuilt when a run starts or continues, so the
 // redirect is made again after each rebuild: bind_online_vm calls ls_bind_sync.)
-static bool ls_sync_armed;
+static bool ls_sync_armed,ls_sync_new; // ls_sync_new: the sync goes in the new-session handler (a new run), not the load
 static bool ls_net_loading();static void ls_net_frame_hook(uint32_t);static void ls_net_begin();
 static void ls_sync_native(void *){
     if(!ls_sync_armed)return;
@@ -358,15 +360,19 @@ static void ls_sync_native(void *){
     ls_rng_trace_start();
     lockstep::event_trace=ls_event_trace;
     if(ls_net_loading())ls_net_begin();
-    log_line("lockstep: sync: clock started in the load handler");
+    log_line(ls_sync_new?"lockstep: sync: clock started in the new-session handler":"lockstep: sync: clock started in the load handler");
 }
 static bool ls_init_pin(){return ls_sync_armed;}
 static void ls_bind_sync(){
     if(!ls_sync_armed)return;
     void *vm=(void*)0xa3fb20;
     ((void*(__cdecl*)(void*,const char*,void*,int))(uintptr_t)0x4242a0)(vm,"dr-ls-sync",(void*)ls_sync_native,0);
-    ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)(": dr-ls-load dr-ls-sync filesave{ game-load-continue } ; ' dr-ls-load to main-event-do-load");
     auto find=(void*(__cdecl*)(void*,const char*))(uintptr_t)0x4252c0;
+    if(ls_sync_new){ // wrap whatever starts a new session now (cheats.df wraps it too), once per VM
+        if(!find(vm,"dr-ls-new"))((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)("' main-event-new-session >body @ constant dr-ls-new-original : dr-ls-new dr-ls-sync dr-ls-new-original execute ; ' dr-ls-new to main-event-new-session");
+        char t[120];snprintf(t,sizeof(t),"lockstep: sync bound to the new session (dr-ls-new %p)",find(vm,"dr-ls-new"));log_line(t);return;
+    }
+    ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)(": dr-ls-load dr-ls-sync filesave{ game-load-continue } ; ' dr-ls-load to main-event-do-load");
     char t[160];snprintf(t,sizeof(t),"lockstep: sync bound (dr-ls-sync %p, dr-ls-load %p, game-load-continue %p)",find(vm,"dr-ls-sync"),find(vm,"dr-ls-load"),find(vm,"game-load-continue"));log_line(t);
 }
 static void ls_log_thunks(const char *when){
@@ -836,6 +842,9 @@ static void poll_messages(Peer &peer,uint64_t now){
             else if((hold_since||peer.input_barrier)&&hosting&&(packet.type==Type::MenuCommand||
                      packet.type==Type::VotePick||packet.type==Type::RoadPause||packet.type==Type::ReturnLobby)){
                 // The old connection can have reliable gameplay commands in flight.
+            }else if(ls_online&&!hosting&&packet.type>=Type::MissionFrame&&packet.type!=Type::LobbyRules&&
+                     packet.type!=Type::ReturnLobby&&packet.type!=Type::Recovery){
+                // lockstep: every PC runs the game itself, so the host's streamed run (rooms, road, votes) isn't used
             }else if(packet.type==Type::Pick){
                 drnet::Character c{};memcpy(&c,packet.body,sizeof(c));
                 valid=drnet::valid_character(c)&&engine_valid(c);

@@ -99,6 +99,18 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   Not yet: settings in the menu (which settings are safe to change in one copy only), a player who drops without
   Leave (still the 30 s neutral timeout, which can split), a player with the menu open can't vote (skipped after
   15 s).
+- **Start from the host's real START: WORKING.** With guests in the lobby, the host's START GAME (enter_run) checks
+  the seats (freeze_party: missing characters rolled, the roster sent), then GO (new run). Every copy, the host too,
+  starts the new run from its own title in slot 7 (SharedSlot: guests' own slots 0-2 are never touched), with the
+  clock synced inside the new-session handler (ls_bind_sync wraps main-event-new-session). start-game1 recruits the
+  lobby seats' characters on every copy (dr-party-action 12/13/14 answer from the shared seat list); every other
+  dr-party-action answers like offline (2drop 0) during lockstep, since scripts branch on host/guest. Guests ignore
+  the host-streaming run (Activity 1/2 and the stream packets) when ls_online (DRTC_HOST_STREAM=1 turns lockstep
+  off). Tried first and dropped: the host makes the run alone, saves on the road, everyone loads it; the host keeps
+  state from making the run that the save doesn't hold (run seed 0x9d6284, _session, _state_stack, the pause
+  counter), so it split from frame 60 even after going back to the title. Results: 2 players 80/80 checks, 3
+  players 180/180 checks, each player on their own lobby character (Margaret, Britta...), same rooms on screen.
+  Not yet: the host's game mode and car choice (default mode for now), resuming a shared run from slot 7.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
