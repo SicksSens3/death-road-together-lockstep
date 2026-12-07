@@ -228,8 +228,17 @@ static void enter_run(){
     if(ls_online&&lobby_id&&hosting&&[]{for(auto &p:peers)if(p.connection&&p.session.phase==drnet::Phase::Ready)return true;return false;}()){
         // START marks the host ready; the run starts after everyone's READY UP and a 5-second countdown
         // (lsnet::lobby_tick, then ls_lobby_go). START again cancels.
-        if(lsnet::ready_mask&1){lsnet::ready_mask&=uint8_t(~1u);set_status("Start cancelled.");log_line("lockstep lobby: host cancelled the start");}
-        else{lsnet::ready_mask|=1;set_status("Starting once everyone is ready.");log_line("lockstep lobby: host pressed START");}
+        if(lsnet::ready_mask&1){lsnet::ready_mask&=uint8_t(~1u);set_status("Start cancelled.");log_line("lockstep lobby: host cancelled the start");return;}
+        if(const char *t=getenv("DRTC_LS_TEST_MODE")){ // TEST ONLY: this mode, without the mode screen
+            lsnet::mode=std::max(0,lsnet::mode_index(t));lsnet::ready_mask|=1;log_line("lockstep lobby: host pressed START (test mode)");return;
+        }
+        // the game's own mode screen (game-select.df's new-gamestart, without the save-slot menus: the shared run
+        // lives in SharedSlot, so no save of the host's is offered for deleting). Its Start posts the new session
+        // natively; the session handler is wrapped (once per VM) to ask party action 60 first, which keeps the mode,
+        // marks the host ready and returns to the lobby instead of starting a run alone.
+        clean_title_history();log_line("lockstep lobby: host chooses the mode");
+        lsnet::ensure_lobby_wrap();
+        char c[96];snprintf(c,sizeof(c),"%d saveslot! 0 26 dr-party-action drop to-gamestart-setup",lsnet::SharedSlot);eval_local(c);
         return;
     }
     clean_title_history();
@@ -306,6 +315,18 @@ static void party_number(void *vm){
         else if(arg>=0&&arg<lsnet::players&&occupied(arg)){
             if(op==12)result=1;
             else{int id=FN(0x429a10,int,void)();if(id>0)apply_character(FN(0x428ae0,uint8_t*,int)(id),seats[arg].character,true);result=id;}
+        }
+        FN(0x424b00,void,void*,int)(vm,result);return;
+    }
+    // the new session starting on the host of a lockstep lobby (dr-ls-lobby-new, above): the mode screen's Start.
+    // Keep the mode, mark the host ready and go back to the lobby instead of starting a run alone (1: stop there)
+    if(op==61){lsnet::took=FN(0x425560,int,void*)(vm);FN(0x424b00,void,void*,int)(vm,0);return;} // lsnet::vm_value
+    if(op==60){
+        FN(0x425560,int,void*)(vm);int result=0;
+        {char t[120];snprintf(t,sizeof(t),"lockstep lobby: new session asked (need %d active %d loading %d)",lsnet::lobby_need(),lsnet::active,lsnet::loading);log_line(t);}
+        if(ls_online&&lobby_id&&hosting&&lsnet::lobby_need()&&!lsnet::active&&!lsnet::loading){
+            // (no script calls from inside this one: the mode is read on the next tick, ls_net.h lobby_tick)
+            restore_run_setup();lsnet::ready_mask|=1;lsnet::back_to_title=true;result=1;
         }
         FN(0x424b00,void,void*,int)(vm,result);return;
     }

@@ -134,9 +134,11 @@ static void ls_lobby_draw(){
         int n=0,ready=0;for(int k=1;k<4;k++)if(lsnet::lobby_need()&(1u<<k)){n++;if(mask&(1u<<k))ready++;}
         if(!n)return memcpy((void*)0x4d10c0,saved,sizeof(saved)),void();
         if(mask&1)snprintf(line,sizeof(line),"WAITING FOR READY UP  %d/%d   (START: CANCEL)",ready,n);
-        else snprintf(line,sizeof(line),"READY %d/%d  -  PRESS START GAME WHEN YOU'RE SET",ready,n);
+        else snprintf(line,sizeof(line),"READY %d/%d  -  START GAME: CHOOSE THE MODE",ready,n);
     }else if(me>0&&!(mask&(1u<<me)))snprintf(line,sizeof(line),"PRESS READY UP WHEN YOU'RE SET");
-    else snprintf(line,sizeof(line),(mask&1)?"WAITING FOR EVERYONE":"WAITING FOR THE HOST TO PRESS START");
+    else snprintf(line,sizeof(line),(mask&1)?"WAITING FOR EVERYONE":"WAITING FOR THE HOST");
     lsmenu::text(line,w*.5f,h*.36f,scale,r,g,bl,1);
+    if(!hosting&&lsnet::host_choosing&&!lsnet::count_left)lsmenu::text("THE HOST IS CHOOSING THE MODE",w*.5f,h*.36f+14*u,u,.7f,.7f,.7f,1);
+    else if(lsnet::mode>=0){char m[64];snprintf(m,sizeof(m),"MODE: %s",lsnet::mode_titles[lsnet::mode]);lsmenu::text(m,w*.5f,h*.36f+(lsnet::count_left?22:14)*u,u,.55f,.9f,1,1);}
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
 }

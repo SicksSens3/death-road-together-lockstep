@@ -17,6 +17,35 @@ enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8
 // the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
 // the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
 static uint8_t ready_mask,count_left;static uint64_t count_from;
+// the run's game mode: an index into mode_words (gamemodes.df's modes, in its order), -1 not chosen yet. The host
+// picks it on the game's own mode screen; it goes out with LobbyState and GO, and every copy sets it before the run.
+constexpr int Modes=23;constexpr uintptr_t ModeIndex=0xa3f6b8;static int mode=-1;static bool host_choosing,back_to_title;
+static const char *const mode_words[Modes]={"defaultmode","familiarchars","specialchars","shortroad","longroad","4jerksmode",
+    "deadlier","familiarcharsEX","specialcharsEX","marathonmode","kepamode","4jerksmodeEX","endlessmode","OPPmode",
+    "quicknightmare","theinfection","weathermode","thelongsiege","sceptermode","mutationmode","theinfectionEX",
+    "mutationmodeEX","horrormode"};
+static const char *const mode_titles[Modes]={"NORMAL","FAMILIAR CHARACTERS","RARE CHARACTERS","SHORT TRIP TO HECK",
+    "LONG WINDING ROAD","FOUR JERKS","DEADLIER ROAD","FAMILIAR EXTREME","RARE EXTREME","MARATHON","K*E*P*A",
+    "FOUR JERKS EXTREME","ENDLESS","O*P*P","QUICK DEATH","INFECTION","SEVERE WEATHER","RPG","FOUR JERKS SCEPTER",
+    "MUTATION","INFECTION EXTREME","MUTATION EXTREME","THE HORRORS"};
+static int vm_pop(){return ((int(__cdecl*)(void*))uintptr_t(0x425560))((void*)0xa3fb20);}
+// a script value read from here: the script hands it to party action 61 (party_game.h), which keeps it
+static int took;
+static int vm_value(const char *expr){took=0;char c[160];snprintf(c,sizeof(c),"%s 61 dr-party-action drop",expr);eval_local(c);return took;}
+static int mode_index(const char *word){for(int i=0;i<Modes;i++)if(!strcmp(word,mode_words[i]))return i;return -1;}
+static int read_mode(){ // the mode this copy's game has chosen (its gamemode_applyword), as an index; -1 unknown
+    // (a word popped from here reads as 1, so the script compares: v= as gamemode? does)
+    // (a word popped from here reads as 1: the script compares, with a helper that turns v= into 1 or 0)
+    if(!((void*(__cdecl*)(void*,const char*))uintptr_t(0x4252c0))((void*)0xa3fb20,"dr-ls-same"))eval_local(": dr-ls-same v= if 1 else 0 then ;");
+    for(int i=0;i<Modes;i++){char c[96];snprintf(c,sizeof(c),"gamemode_applyword gamedef{ ' %s } dr-ls-same",mode_words[i]);if(vm_value(c)==1)return i;}
+    return -1;
+}
+static void apply_mode(int i){
+    // gamemode_applyword is native: the applyword of the mode at index *(int*)0xa3f6b8 (the mode screen's pick, in
+    // gamemodes.df's order); setting that index sets the mode
+    if(i<0||i>=Modes)i=0;*(volatile int*)uintptr_t(ModeIndex)=i;
+    char t[120];snprintf(t,sizeof(t),"lockstep net: game mode %s (%s), check %d",mode_titles[i],mode_words[i],read_mode());log_line(t);
+}
 struct Slot{lockstep::Pad pad[4];uint8_t have=0;uint32_t frame=0;};
 static Slot ring[256];
 static bool active,armed_start;static int me=-1,players=0;
@@ -94,7 +123,7 @@ static void receive(int from,const uint8_t *b,size_t n){
     case Go:{
         if(hosting||n!=8)return;
         players=b[3];for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
-        start_new=b[4]==1;
+        start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;
         char t[120];snprintf(t,sizeof(t),"lockstep net: GO from the host (%s): %d players, I'm player %d",start_new?"new run":"saved run",players,me+1);log_line(t);
         if(start_new){armed_start=true;break;}
         for(int file=0;file<2;file++){
@@ -116,8 +145,8 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(!hosting||n!=4||from<0||from>2||active)return;
         uint8_t bit=uint8_t(2u<<from);if(b[3])ready_mask|=bit;else ready_mask&=uint8_t(~bit);break;}
     case LobbyState:{
-        if(hosting||n!=5||active||b[4]>5)return;
-        ready_mask=b[3];count_left=b[4];break;}
+        if(hosting||n!=7||active||b[4]>5)return;
+        ready_mask=b[3];count_left=b[4];mode=b[5]<Modes?int(b[5]):-1;host_choosing=b[6]&1;break;}
     case Hash:{
         if(!hosting||n!=15||from<0||from>2)return;
         uint32_t f;uint64_t h;memcpy(&f,b+3,4);memcpy(&h,b+7,8);
@@ -242,7 +271,7 @@ static bool host_start(const char *folder,int slot){
 static void host_start_new(){
     int connected=0;for(int i=0;i<3;i++)if(peers[i].connection&&seats[i+1].id)connected++;
     players=1+connected;me=0;load_slot=SharedSlot;
-    uint8_t go[8]={'L','S',Go,uint8_t(players),1,0,0,0};send_to_guests(go,8);
+    uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),0,0};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests",connected);log_line(t);
     armed_start=true;start_new=true;
 }
@@ -278,6 +307,16 @@ static void ls_lobby_go(); // party_game.h: check the seats and send GO
 static void ls_lobby_draw(); // ls_menu.h
 static bool at_title();
 namespace lsnet{
+// host: the session handler asks party action 60 first while the host is on the mode screen (party_game.h). Checked
+// often: the game may put its own handler back, so a missing wrapper is put in again.
+static void ensure_lobby_wrap(){
+    if(!((void*(__cdecl*)(void*,const char*))uintptr_t(0x4252c0))((void*)0xa3fb20,"dr-ls-lobby-new"))
+        eval_local("0 value dr-ls-lobby-original : dr-ls-lobby-new 0 60 dr-party-action if exit then dr-ls-lobby-original execute ;");
+    if(!((void*(__cdecl*)(void*,const char*))uintptr_t(0x4252c0))((void*)0xa3fb20,"dr-ls-same"))eval_local(": dr-ls-same v= if 1 else 0 then ;");
+    if(vm_value("' main-event-new-session >body @ ' dr-ls-lobby-new dr-ls-same")==1)return;
+    eval_local("' main-event-new-session >body @ to dr-ls-lobby-original ' dr-ls-lobby-new to main-event-new-session");
+    log_line("lockstep lobby: session wrapper in");
+}
 static int my_seat(){for(int i=0;i<4;i++)if(seats[i].id==self_id)return i;return -1;}
 static void toggle_ready(){ // a guest's READY UP button
     int k=my_seat();if(hosting||!lobby_id||active||k<1||!peers[0].connection)return;
@@ -292,7 +331,13 @@ static uint8_t lobby_need(){ // host: the guests in the lobby
 static void lobby_tick(){
     const bool in_lobby=ls_online&&lobby_id&&!active&&!loading&&!party_active;
     if(in_lobby&&at_title())ls_overlay=ls_lobby_draw;else if(ls_overlay==ls_lobby_draw)ls_overlay=nullptr;
-    if(!in_lobby){ready_mask=0;count_left=0;count_from=0;return;}
+    if(!lobby_id)mode=-1; // (kept through the start: every copy sets it as the run begins)
+    if(!in_lobby){ready_mask=0;count_left=0;count_from=0;host_choosing=false;return;}
+    if(back_to_title){back_to_title=false;if(hosting){
+        int m=read_mode();mode=m<0?0:m;
+        char t[120];snprintf(t,sizeof(t),"lockstep lobby: host chose %s (%d), back in the lobby",mode_titles[mode],m);log_line(t);
+        eval_local("quit-to-title");}}
+
     uint64_t now=GetTickCount64();
     if(hosting){
         uint8_t need=lobby_need();ready_mask&=uint8_t(need|1);if(!need)ready_mask=0;
@@ -301,10 +346,20 @@ static void lobby_tick(){
         else if(!count_from){count_from=now;log_line("lockstep lobby: everyone is ready, countdown");}
         count_left=count_from?uint8_t(5-std::min<uint64_t>(5,(now-count_from)/1000)):0;
         if(count_from&&now-count_from>=5000){count_from=0;ready_mask=0;count_left=0;ls_lobby_go();return;}
-        static uint8_t sent_mask=0xff,sent_left=0xff;static uint64_t sent_at;
-        if(ready_mask!=sent_mask||count_left!=sent_left||now-sent_at>1000){
-            sent_mask=ready_mask;sent_left=count_left;sent_at=now;
-            uint8_t m[5]={'L','S',LobbyState,ready_mask,count_left};send_to_guests(m,5);
+        host_choosing=!at_title();
+        {static uint64_t checked;if(host_choosing&&now-checked>=100){checked=now;ensure_lobby_wrap();}}
+        { // TEST ONLY: DRTC_LS_TEST_CONFIRM=ms on the mode screen, then pick DRTC_LS_TEST_PICK (a mode word) and press start
+            static const char *tc=getenv("DRTC_LS_TEST_CONFIRM");static uint64_t since;static bool done;
+            if(tc&&!done&&host_choosing){if(!since)since=now;if(now-since>=strtoull(tc,nullptr,10)){done=true;
+                if(const char *pk=getenv("DRTC_LS_TEST_PICK")){int m=mode_index(pk);if(m>=0)*(volatile int*)uintptr_t(ModeIndex)=m;}
+                log_line("test: confirm the mode screen"); // (what its Start does: gogo, then the new session)
+                eval_local("MAIN_EVENT_NEW");int ev=vm_pop();
+                ((void(__cdecl*)())uintptr_t(0x475110))();((int(__cdecl*)(int))uintptr_t(0x478190))(ev);}}
+        }
+        static uint8_t sent_mask=0xff,sent_left=0xff;static int sent_mode=-2;static bool sent_choosing;static uint64_t sent_at;
+        if(ready_mask!=sent_mask||count_left!=sent_left||mode!=sent_mode||host_choosing!=sent_choosing||now-sent_at>1000){
+            sent_mask=ready_mask;sent_left=count_left;sent_mode=mode;sent_choosing=host_choosing;sent_at=now;
+            uint8_t m[7]={'L','S',LobbyState,ready_mask,count_left,uint8_t(mode<0?0xff:mode),uint8_t(host_choosing)};send_to_guests(m,7);
         }
     }else{ // TEST ONLY: DRTC_LS_TEST_READY=ms: press READY UP that long after joining
         static const char *t=getenv("DRTC_LS_TEST_READY");static uint64_t since;static bool done;
@@ -337,6 +392,7 @@ static void ls_net_tick(){
             // what start-the-actual-game-here does (game-select.df: gogo, then MAIN_EVENT_NEW), done directly; the
             // clock starts inside the new-session handler, and start-game1 recruits the seats' characters
             log_line("lockstep net: starting the new run (the clock starts inside the new-session handler)");
+            lsnet::apply_mode(lsnet::mode); // the host's mode, the same on every copy
             eval_local("MAIN_EVENT_NEW");int ev=((int(__cdecl*)(void*))uintptr_t(0x425560))((void*)0xa3fb20);
             eval_local("mission{ 0 to ZOMBOTOWN }");
             ((void(__cdecl*)())uintptr_t(0x475110))();      // _main_do_gogo

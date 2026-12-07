@@ -1254,6 +1254,9 @@ static void bind_online_vm(){
     FN(0x48fb60,void,const char*)("' dr-online-command-native to dr-online-command ' dr-online-status-native to dr-online-status ' dr-online-lobby-native to dr-online-lobby ' dr-online-pack-native to dr-online-pack");
     online_marker_pending=FN(0x4252c0,void*,void*,const char*)(vm,"dr-mark-online-vm")!=nullptr;
     ls_bind_sync();
+    // a lockstep lobby's host on the mode screen: its Start rebuilds the VM before the new session, so the wrapper
+    // that turns that Start into "mode chosen" goes in again here (ls_net.h)
+    if(ls_online&&lobby_id&&hosting&&lsnet::host_choosing&&!lsnet::active&&!lsnet::loading)lsnet::ensure_lobby_wrap();
 }
 static int __cdecl load_online_boot(const char *path){
     int result=FN(0x48fc20,int,const char*)(path);

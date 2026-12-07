@@ -138,7 +138,18 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   middle says what we wait for. Un-readying, START again or someone leaving stops it. Test only:
   DRTC_LS_TEST_READY=ms (a guest readies that long after joining). Tests: 3 players (host START first, then the two
   readies 30 s apart: countdown at the last one, GO 5 s later) 160/160 checks; 2 players 20/20.
-  Next: the host picks the game mode (shown to everyone) before the countdown; needs the mode's script variables.
+- **The host picks the mode: WORKING.** The host's START GAME opens the game's own setup screen (Leader / Buddy /
+  Game Mode tabs) straight away, without the save-slot menus (the run lives in SharedSlot 7). Its Start rebuilds the
+  script VM and posts the new session; the session handler is wrapped (dr-ls-lobby-new, put in again after every VM
+  rebuild in bind_online_vm) to ask party action 60 first: on the host of a lockstep lobby it marks the host ready and
+  the next tick reads the mode and goes back to the title. The mode is an index in gamemodes.df's order (23 modes,
+  lsnet::mode_words): gamemode_applyword is native and returns the applyword of the mode at *(int*)0xa3f6b8, so
+  every copy writes that index before MAIN_EVENT_NEW (checked by reading it back). LobbyState and GO carry it;
+  everyone's lobby shows MODE: <name>, and THE HOST IS CHOOSING THE MODE while the host is on the setup screen.
+  Script values: a word popped from C++ reads as 1, so scripts hand values to party action 61 (lsnet::vm_value) and
+  compare words themselves (dr-ls-same: v= into 1/0). Test only: DRTC_LS_TEST_MODE=word (START skips the screen),
+  DRTC_LS_TEST_CONFIRM=ms + DRTC_LS_TEST_PICK=word (press the screen's Start). Test: 2 players, Deadlier picked on
+  the screen, both copies start Deadlier (index read back 6), 70/70 checks.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
