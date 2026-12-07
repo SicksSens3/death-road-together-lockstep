@@ -240,22 +240,48 @@ static void log_line(const char *text){
     FILE *f=fopen(path,"a");if(f){fprintf(f,"%llu %s\n",(unsigned long long)GetTickCount64(),text);fclose(f);}
 }
 #include "lockstep.h"
-// Lockstep probe (DRTC_LS_PROBE=1): where prog.exe's imports point when we start, and whether the game opens
-// controllers after that.
-static int (__cdecl *ls_real_num_joysticks)();
-static void *(__cdecl *ls_real_gc_open)(int);
-static int __cdecl ls_probe_num_joysticks(){int n=ls_real_num_joysticks();static int k;if(k++<5){char t[96];snprintf(t,sizeof(t),"lockstep probe: SDL_NumJoysticks -> %d",n);log_line(t);}return n;}
-static void *__cdecl ls_probe_gc_open(int i){void *h=ls_real_gc_open(i);char t[96];snprintf(t,sizeof(t),"lockstep probe: SDL_GameControllerOpen(%d) -> %p",i,h);log_line(t);return h;}
-static void ls_probe(){
-    static const char *const names[][2]={{"SDL2.dll","SDL_GetTicks"},{"SDL2.dll","SDL_PollEvent"},{"SDL2.dll","SDL_GL_SwapWindow"},
-        {"SDL2.dll","SDL_NumJoysticks"},{"SDL2.dll","SDL_GameControllerOpen"},{"SDL2.dll","SDL_GameControllerGetAxis"},
-        {"SDL2.dll","SDL_JoystickGetAxis"},{"msvcrt.dll","time"},{"msvcrt.dll","clock"}};
-    for(auto &n:names){
-        void **slot=lockstep::import_slot(n[0],n[1]);char at[160]="(no import)";if(slot)lockstep::where(*slot,at,sizeof(at));
-        char t[256];snprintf(t,sizeof(t),"lockstep probe: %s!%s -> %s",n[0],n[1],at);log_line(t);
+// Lockstep experiment (tests only, DRTC_LS_EXPERIMENT=ms, DRTC_LS_FIXTURE=folder with 0.save/0.slot): at that
+// time after the first tick, copy the run save into the profile, start the virtual clock with a fixed RNG, and
+// load it; then log the state hash every 60 frames. Two copies with different title histories must log the same.
+static lockstep::Bot ls_bot;
+static void ls_experiment_frame(uint32_t frame){
+    // the next frame's pads: a seeded bot on pad 0 (the same on every copy), the others neutral
+    lockstep::set_pad(0,ls_bot.step(),lockstep::virtual_ms());
+    if(frame==600)for(unsigned id=0;id<6;id++){
+        auto t=(const uint8_t*)(lockstep::Things+id*lockstep::ThingSize);char line[200];
+        snprintf(line,sizeof(line),"lockstep: thing %u: %02x %02x %02x %02x %02x %02x %02x %02x pos %.1f,%.1f",id,t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],*(const float*)(t+0x2c),*(const float*)(t+0x30));log_line(line);
     }
-    ls_real_num_joysticks=(int(__cdecl*)())lockstep::patch_import("SDL2.dll","SDL_NumJoysticks",(void*)ls_probe_num_joysticks);
-    ls_real_gc_open=(void*(__cdecl*)(int))lockstep::patch_import("SDL2.dll","SDL_GameControllerOpen",(void*)ls_probe_gc_open);
+    if(frame%60)return;
+    uint32_t rng;unsigned live;uint64_t h=lockstep::state_hash(&rng,&live);
+    char t[160];snprintf(t,sizeof(t),"lockstep: frame %u hash %016llx rng %08x things %u",frame,(unsigned long long)h,rng,live);log_line(t);
+}
+static void ls_log_thunks(const char *when){
+    static const struct {const char *name;uintptr_t at;} thunks[]={{"SwapWindow",0x4c8038},{"GetTicks",0},{"PollEvent",0}};
+    for(auto &t:thunks){
+        uintptr_t a=t.at;if(!a)continue;
+        const uint8_t *b=(const uint8_t*)a;char where[160];
+        uintptr_t target=b[0]==0xe9?a+5+*(const int32_t*)(b+1):b[0]==0xff&&b[1]==0x25?**(uintptr_t**)(b+2):0;
+        lockstep::where((void*)target,where,sizeof(where));
+        char line[300];snprintf(line,sizeof(line),"lockstep: %s thunk %s: %02x %02x %02x %02x %02x %02x -> %s",when,t.name,b[0],b[1],b[2],b[3],b[4],b[5],where);log_line(line);
+    }
+}
+static void ls_experiment_tick(){
+    static const char *at=getenv("DRTC_LS_EXPERIMENT");static uint64_t first;static bool done;
+    if(!at||done)return;
+    if(!first){first=GetTickCount64();ls_log_thunks("first tick");}
+    if(GetTickCount64()-first<strtoull(at,nullptr,10))return;
+    ls_log_thunks("start");
+    done=true;
+    const char *fixture=getenv("DRTC_LS_FIXTURE");
+    for(const char *name:{"0.save","0.slot"}){
+        char from[MAX_PATH],to[MAX_PATH];snprintf(from,sizeof(from),"%s\\%s",fixture?fixture:".",name);snprintf(to,sizeof(to),"%s\\%s",save_dir,name);
+        if(!CopyFileA(from,to,FALSE)){char t[600];snprintf(t,sizeof(t),"lockstep: couldn't copy %s",from);log_line(t);}
+    }
+    ls_bot.rng=0x9E3779B97F4A7C15ull*7|1;
+    lockstep::frame_end_hook=ls_experiment_frame;
+    lockstep::start_clock(lockstep::real_get_ticks(),1700000000,12345); // (continues this copy's time: a jump either way stalls the frame limiter)
+    log_line("lockstep: experiment: clock started, loading the run");
+    ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)("0 saveslot! cyoa{ continue-the-saved-game-here }");
 }
 static void set_status(const char *s){snprintf(status_text,sizeof(status_text),"%s",s);log_line(s);}
 static bool load_access(){
@@ -803,6 +829,7 @@ static void enforce_console_preference();
 extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
     if(!started||GetCurrentThreadId()!=main_thread)return;
     finish_vm_binding();
+    if(game_mode)ls_experiment_tick();
     enforce_console_preference();
     uint64_t now=GetTickCount64();
     if(available){
@@ -1115,6 +1142,7 @@ static bool install_online_boot_hook(){
     VirtualProtect(site,sizeof(stock_call),protection,&previous);
     return true;
 }
+extern "C" __declspec(dllexport) int __cdecl dr_online_key(uint8_t *event);
 extern "C" __declspec(dllexport) int __cdecl dr_online_start(const char *game,const char *save,int register_vm){
     if(register_vm)dr_install_mouse(game,getenv("APPDATA"));
     if(started){
@@ -1145,7 +1173,9 @@ extern "C" __declspec(dllexport) int __cdecl dr_online_start(const char *game,co
     else set_status("Launch from the Online Mod folder to verify the installed mod pack and cosmetics.");
     clear_party();if(available&&game_mode)register_invites();
     if(game_mode)update::begin();
-    if(game_mode&&getenv("DRTC_LS_PROBE"))ls_probe();
+    if(game_mode)log_line(lockstep::install_clock()?"lockstep: clock hooks in":"lockstep: clock hooks FAILED");
+    if(game_mode){lockstep::ui_key=[](uint8_t *e){return dr_online_key(e);};log_line(lockstep::install_pads()?"lockstep: controller hooks in":"lockstep: controller hooks FAILED");}
+    if(game_mode)ls_log_thunks("dr_online_start");
     if(game_mode){
         console_ready=install_console_view();
         if(!mission_install())log_line("Mission adapter unavailable for this executable.");
