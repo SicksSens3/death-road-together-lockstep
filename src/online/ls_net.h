@@ -370,10 +370,15 @@ static void lobby_tick(){
         host_choosing=!at_title();
         {static uint64_t pinged;if(now-pinged>=250){pinged=now;ping_guests();}}
         {static uint64_t checked;if(host_choosing&&now-checked>=100){checked=now;ensure_lobby_wrap();}}
-        { // TEST ONLY: DRTC_LS_TEST_CONFIRM=ms on the mode screen, then pick DRTC_LS_TEST_PICK (a mode word) and press start
-            static const char *tc=getenv("DRTC_LS_TEST_CONFIRM");static uint64_t since;static bool done;
+        { // TEST ONLY: DRTC_LS_TEST_CONFIRM=ms on the mode screen (each visit), then pick the next of DRTC_LS_TEST_PICK
+          // (mode words, comma separated: one per visit) and press start
+            static const char *tc=getenv("DRTC_LS_TEST_CONFIRM");static uint64_t since;static bool done;static int visit;
+            if(!host_choosing){since=0;done=false;}
             if(tc&&!done&&host_choosing){if(!since)since=now;if(now-since>=strtoull(tc,nullptr,10)){done=true;
-                if(const char *pk=getenv("DRTC_LS_TEST_PICK")){int m=mode_index(pk);if(m>=0)*(volatile int*)uintptr_t(ModeIndex)=m;}
+                if(const char *pk=getenv("DRTC_LS_TEST_PICK")){
+                    char w[32]={};const char *q=pk;for(int k=0;k<visit&&strchr(q,',');k++)q=strchr(q,',')+1;
+                    size_t n=strcspn(q,",");if(n<sizeof(w)){memcpy(w,q,n);int m=mode_index(w);if(m>=0)*(volatile int*)uintptr_t(ModeIndex)=m;}}
+                visit++;
                 log_line("test: confirm the mode screen"); // (what its Start does: gogo, then the new session)
                 eval_local("MAIN_EVENT_NEW");int ev=vm_pop();
                 ((void(__cdecl*)())uintptr_t(0x475110))();((int(__cdecl*)(int))uintptr_t(0x478190))(ev);}}

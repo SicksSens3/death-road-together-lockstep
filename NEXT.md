@@ -170,6 +170,9 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
 - **Ready mark: the seat tag.** The main mod always draws each seat's paint tag on its character card, which looked
   like "ready" before anyone was. In a lockstep lobby that tag now shows only once the seat is ready (the host's: once
   it has picked the mode), and the separate splat on the name bar is gone: one blob, meaning ready.
+- **A different mode each run: WORKING.** Test only: DRTC_LS_TEST_CONFIRM fires on each visit to the mode screen and
+  DRTC_LS_TEST_PICK takes a list (one mode per visit). Test, 3 players: run 1 Deadlier, run 2 Short Trip, every copy
+  on the host's pick, 0 split.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
