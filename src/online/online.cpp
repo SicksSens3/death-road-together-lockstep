@@ -340,15 +340,17 @@ static void ls_experiment_frame(uint32_t frame){
 // every copy. It pins the RNG and starts the virtual clock. (The VM is rebuilt when a run starts or continues, so the
 // redirect is made again after each rebuild: bind_online_vm calls ls_bind_sync.)
 static bool ls_sync_armed;
+static bool ls_net_loading();static void ls_net_frame_hook(uint32_t);static void ls_net_begin();
 static void ls_sync_native(void *){
     if(!ls_sync_armed)return;
     ls_sync_armed=false;
     ls_bot.rng=0x9E3779B97F4A7C15ull*7|1;
-    lockstep::frame_end_hook=ls_experiment_frame;
+    lockstep::frame_end_hook=ls_net_loading()?ls_net_frame_hook:ls_experiment_frame;
     lockstep::start_clock(1700000000,12345,0x5eed); // (the host's values, once they come over the network)
     dr_mouse_lockstep();
     ls_rng_trace_start();
     lockstep::event_trace=ls_event_trace;
+    if(ls_net_loading())ls_net_begin();
     log_line("lockstep: sync: clock started in the load handler");
 }
 static bool ls_init_pin(){return ls_sync_armed;}
@@ -736,6 +738,7 @@ static void push_roster(){
         for(int i=0;i<4;i++){drnet::write_seat(wire,i,seats[i]);if(!send_packet(p,Type::SeatUpdate,wire,sizeof(wire))){close_connection(p,"Roster send failed");break;}}
     }
 }
+namespace lsnet{static void receive(int from,const uint8_t *b,size_t n);}
 static void poll_messages(Peer &peer,uint64_t now){
     auto &connection=peer.connection;auto &peer_id=peer.peer_id;auto &session=peer.session;
     auto &connected_at=peer.connected_at;auto &last_message=peer.last_message;auto &last_ping=peer.last_ping;auto &rate=peer.rate;
@@ -751,6 +754,10 @@ static void poll_messages(Peer &peer,uint64_t now){
         // A rejected packet closes the peer. Release the rest of this batch without
         // letting an already-queued packet act on the cleared peer or seat.
         if(!connection){message->Release();continue;}
+        if(message->m_cbSize>=3&&static_cast<const uint8_t*>(message->m_pData)[0]=='L'&&static_cast<const uint8_t*>(message->m_pData)[1]=='S'&&
+           message->m_conn==connection&&message->m_identityPeer.GetSteamID64()==peer_id&&session.phase==drnet::Phase::Ready){ // lockstep (ls_net.h)
+            lsnet::receive(int(&peer-peers),static_cast<const uint8_t*>(message->m_pData),size_t(message->m_cbSize));last_message=now;message->Release();continue;
+        }
         const bool raw_unrel=message->m_cbSize>=6&&static_cast<const uint8_t*>(message->m_pData)[5]==1;
         if(raw_unrel){
             bool ok_unrel=false;
@@ -929,10 +936,13 @@ static void bench_eval(){
 static void enforce_console_preference();
 static void enforce_console_preference();
 static void enforce_console_preference();
+#include "ls_net.h"
 extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
     if(!started||GetCurrentThreadId()!=main_thread)return;
     finish_vm_binding();
     if(game_mode)ls_experiment_tick();
+    if(game_mode)ls_net_tick();
+    if(lsnet::active&&lockstep::clock_state.active){if(available)lsnet::pump();return;} // lockstep: the network only
     if(lockstep::clock_state.active&&getenv("DRTC_LS_BARE"))return; // TEST ONLY: no main-mod work while lockstep runs
     enforce_console_preference();
     uint64_t now=GetTickCount64();

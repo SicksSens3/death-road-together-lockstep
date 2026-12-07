@@ -56,9 +56,17 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   DRTC_LS_RNGTRACE=a-b (hardware write watch on the RNG, all threads, -> rngtrace.txt; render writes skipped, T! = other
   thread), DRTC_LS_DUMP=f1,f2 (.data+.bss -> dump_f.bin; diff two copies), DRTC_LS_BREAK=hexaddr (execute breakpoint,
   logs callers), DRTC_LS_EVTRACE=a-b, DRTC_LS_BARE=1 (no main-mod tick in lockstep).
-- **Next: one game, different people.** The copies above are two separate games fed the same bot. Now: the input
-  stream over the main mod's Steam sockets (each PC sends its own pad, everyone applies all pads at frame + delay),
-  seats (player k = fake controller k, from sicks/seats), the host's run save sent to all and loaded at the same frame.
+- **One game, different people: WORKING (2026-12-07), src/online/ls_net.h.** Messages marked "LS" ride the main mod's
+  authenticated Steam connection (taken in poll_messages before the packet decoder). Guests send only their own pad;
+  the host relays; each copy waits at frame end for every player's pad for the next frame (delay 3 frames). The host
+  sends its run save (0.save/0.slot) and GO; every copy loads it by gogo + `_main_trigger_event(9)` (a lobby guest's
+  VM has no `cyoa{ continue-the-saved-game-here }`); the sync in the load handler starts the clock. Seats each frame:
+  player k = controller k, a player without a character takes the first free teammate (`_cycle_set_buddy`).
+  Guests send a hash every 60 frames; the host logs "in sync" / "SPLIT".
+  Bench: `tests/bench.ps1 -Root lockstep_test -Players 2 -SkipTutorial -Env "1:DRTC_LS_NET_START=20000;
+  1:DRTC_LS_FIXTURE=<lockstep_test>ixtures2;1:DRTC_LS_BOT=1;2:DRTC_LS_BOT=1"` (fixtures2: Samir + Rosa).
+  Result: one game (same zombies, P1 and P2 each moving on their own), 60 fps, no input waits; player 2 took Rosa at
+  frame 2331 on both; in sync for 237 checks (to frame 14220, ~4 min), then SPLIT from frame 14280. Investigating.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
