@@ -552,7 +552,8 @@ static int card(void *button,int event){
     if(event==7&&tag<4){
         const auto &c=seats[i].character;
         if(occupied(i)&&c.name[0]&&engine_valid(c))draw_character_card(b,c,i);
-        if(occupied(i))lobby_tag(b,i); // your vote tag, on the right of your card
+        // your vote tag, on the right of your card; in a lockstep lobby only once you're ready (the ready mark)
+        if(occupied(i)&&(!ls_online||!lobby_id||lsnet::active||(lsnet::ready_mask&(1u<<i))))lobby_tag(b,i);
     }
     return FN(0x47acf0,int,void*,int)(b,event);
 }

@@ -112,22 +112,13 @@ static void install(){ // _base_render's call of _game_draw_things
 }
 }
 static void ls_rings_install(){lsrings::install();}
-// The lobby before a shared run (ls_net.h lobby_tick): a paint blob in each ready player's colour on their name card,
-// and one line in the middle of the title for everyone: what we're waiting for, or the countdown.
+// The lobby before a shared run (ls_net.h lobby_tick): one line in the middle of the title for everyone: what we're waiting for, or the countdown.
 static void ls_lobby_draw(){
     if(!at_title())return;
-    eventvote::load_paint();const int solid=eventvote::particles+63;
+    // (the ready mark is the seat's paint tag on its card: party_game.h card)
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
     const uint8_t mask=lsnet::ready_mask;
-    for(int k=0;k<4;k++){
-        if(!(mask&(1u<<k)))continue;
-        auto b=title_control((void*)card,k+4);if(!b||b[0xbd])continue; // the "LEADER 1 / BUDDY 2" name card
-        float x=*(float*)(b+0x10),y=*(float*)(b+0x14),bw=*(float*)(b+0x20),bh=*(float*)(b+0x24);
-        memcpy((void*)0x4d10c0,saved,sizeof(saved));
-        eventvote::paint::splat(solid,k,x+bw*.5f-bh*.7f,y,u*.9f); // (x, y: the card's centre)
-    }
-    memcpy((void*)0x4d10c0,saved,sizeof(saved));
     char line[64];float r=1,g=1,bl=1,scale=u;
     const int me=lsnet::my_seat();
     if(lsnet::count_left){snprintf(line,sizeof(line),"STARTING IN %u",lsnet::count_left);r=1;g=.85f;bl=.3f;scale=u*2;}

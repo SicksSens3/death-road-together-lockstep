@@ -167,6 +167,9 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   (_val in _game_update_state, 0x7cbd48), the walk sound frame (0x7d1cf8), the last sound thing (0x7cba24), and calls
   _particles_init (0x41ef40; particles carry callbacks). Test, 3 players, 60 ms lag: three runs in a row, 0 split.
   Test only: DRTC_LS_DUMP files are dump_r<run>_<frame>.bin; DRTC_LS_NO_PASS keeps local input hidden after a run.
+- **Ready mark: the seat tag.** The main mod always draws each seat's paint tag on its character card, which looked
+  like "ready" before anyone was. In a lockstep lobby that tag now shows only once the seat is ready (the host's: once
+  it has picked the mode), and the separate splat on the name bar is gone: one blob, meaning ready.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
