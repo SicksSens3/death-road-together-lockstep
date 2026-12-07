@@ -71,6 +71,7 @@ static int pad(lockstep::Pad &mine,uint32_t f){
 }
 }
 static int ls_menu_pad(lockstep::Pad &mine,uint32_t f){return lsmenu::pad(mine,f);}
+static void ls_menu_reset(){lsmenu::open=lsmenu::confirm=false;lsmenu::last={};}
 // Player rings (lockstep, drawing only): a faint ring in the player's vote colour (gold, magenta, cyan, green) at the
 // feet of each player's survivor, so everyone can tell who is who while walking. Drawn just before the room's things
 // (a patched call in _base_render), with the same placement the game uses for each thing (_turtle_trans from the

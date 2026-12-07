@@ -157,6 +157,12 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   dropped a joining guest. Tests, 3 players, 60 ms lag + 20 ms jitter + 5% loss: started at delay 12, 2-5 hitches in
   the first 10 s (was ~200), 160/160 checks; with a guest un-readying mid-countdown (stopped, restarted) and Short Trip
   picked on the setup screen: 176/176 checks, every copy in Short Trip.
+- **Run after run in one lobby: WORKING.** When the shared run is over and a copy is back at its title, lockstep is
+  off (lsnet::active false: the main mod and the lobby tick again) while the virtual clock keeps running locally, so
+  the game's time never jumps; its own keyboard and mouse reach the game again (lockstep::pass_local) and pad 0 is its
+  own controller (no bot). begin() starts each run clean: input ring, leavers, over flags, hash records, the vote and
+  the pause menu. Test only: DRTC_TEST_HOST_START and DRTC_LS_TEST_READY take a list of times (ms,ms...). Test, 2
+  players: run 1, the host leaves, both back in the lobby, START + READY again, run 2 in sync (20/20), back again.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,

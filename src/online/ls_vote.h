@@ -16,6 +16,7 @@ static uint32_t id,first_vote,decided_at;                            // id: the 
 static int cursor[4],picks[4],winner=-1;static uint8_t members;static bool applied,tie;
 static lockstep::Pad last[4];
 static Choice choices[8];static int count;
+static void reset(){id=first_vote=decided_at=0;winner=-1;members=0;applied=tie=false;count=0;memset(last,0,sizeof(last));}
 
 static uint32_t rd(uint32_t a){return *(volatile uint32_t*)uintptr_t(a);}
 static void log_vote(const char *s){char t[220];snprintf(t,sizeof(t),"lockstep vote: %s",s);log_line(t);}
@@ -143,3 +144,4 @@ static int button(void *ptr,int event){
 }
 }
 static void ls_vote_step(uint32_t f,lockstep::Pad *in,int players){lsvote::step(f,in,players);}
+static void ls_vote_reset(){lsvote::reset();}

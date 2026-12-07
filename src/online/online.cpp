@@ -931,9 +931,9 @@ static void bench_host(){
 }
 static void enter_run();static bool at_title();
 static void bench_eval(){
-    if(static const char *hs=getenv("DRTC_TEST_HOST_START");hs&&game_mode&&hosting&&lobby_id){ // tests only: START GAME after <ms>
-        static uint64_t at;static bool pressed;if(!at)at=GetTickCount64();
-        if(!pressed&&GetTickCount64()-at>=strtoull(hs,nullptr,10)&&at_title()){pressed=true;log_line("test: host START GAME");enter_run();}
+    if(static const char *hs=getenv("DRTC_TEST_HOST_START");hs&&*hs&&game_mode&&hosting&&lobby_id){ // tests only: START GAME after <ms>[,ms...]
+        static uint64_t at;if(!at)at=GetTickCount64();
+        if(GetTickCount64()-at>=strtoull(hs,nullptr,10)&&at_title()){hs=strchr(hs,',');hs=hs?hs+1:"";log_line("test: host START GAME");enter_run();}
     }
     static const char *spec=getenv("DRTC_TEST_EVAL");static uint64_t start;static int done;
     if(!spec||!game_mode)return;

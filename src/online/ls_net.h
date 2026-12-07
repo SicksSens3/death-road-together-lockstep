@@ -6,6 +6,7 @@ static void eval_local(const char *word); // online.cpp
 static void ls_vote_step(uint32_t f,lockstep::Pad *in,int players); // ls_vote.h
 static int ls_menu_pad(lockstep::Pad &mine,uint32_t f); // ls_menu.h: the private pause menu (1: leave the run)
 static void (*ls_overlay)(); // ls_menu.h: drawn at the end of the game's own render pass while set
+static void ls_vote_reset();static void ls_menu_reset(); // ls_vote.h, ls_menu.h: a new run starts clean
 namespace lsnet {
 // Input delay (frames): each player's pads go into the frame `delay` ahead of the one they are pressed in. Each copy
 // uses the host's current value for its own pads; pads carry absolute frame numbers, so a change never makes copies
@@ -190,7 +191,9 @@ static void tune_delay(uint32_t f){
 }
 // end of frame f (inside SwapWindow): send our pad for f+1+delay, wait for everyone's pads for f+1, apply them
 static void frame_end(uint32_t f){
-    lockstep::Pad mine=use_bot?bot.step():lockstep::local_pad(true);
+    // (after the run: this copy's own controller only, as before lockstep; its keyboard and mouse are events again)
+    lockstep::pass_local=over;
+    lockstep::Pad mine=over?lockstep::local_pad(false):use_bot?bot.step():lockstep::local_pad(true);
     if(over){ // after the run: everyone is in their own menus, so nothing more to share or compare
         lockstep::set_pad(0,mine,lockstep::virtual_ms());for(int k=1;k<4;k++)lockstep::set_pad(k,lockstep::Pad{},lockstep::virtual_ms());
         return;
@@ -247,6 +250,12 @@ static void frame_end(uint32_t f){
     }
 }
 static void begin(){ // at the sync, every copy
+    // a clean slate (a lobby can play run after run): inputs, leavers, checks, votes, the pause menu
+    for(auto &s:ring)s=Slot{};
+    over=on_game_over=quit_to_title=false;lockstep::pass_local=false;memset(left_at,0,sizeof(left_at));
+    matched=mismatched=0;waited_ms=0;hitches=0;
+    memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
+    ls_vote_reset();ls_menu_reset();
     active=true;delay=start_delay>=1&&start_delay<=MaxDelay?start_delay:Delay;sent_to=delay+1;applied=0;
     for(uint32_t f=1;f<=delay+1;f++)for(int k=0;k<players;k++)store(f,k,lockstep::Pad{});
     use_bot=getenv("DRTC_LS_BOT")!=nullptr;
@@ -392,6 +401,9 @@ static void ls_net_tick(){
         if(now-first>=strtoull(at,nullptr,10)&&ready>=want){sent=true;const char *fx=getenv("DRTC_LS_FIXTURE");lsnet::host_start(fx?fx:save_dir,0);}
     }
     if(lsnet::quit_to_title){lsnet::quit_to_title=false;eval_local("quit-to-title");log_line("lockstep net: back to the title");}
+    // the shared run is over and this copy is back at the title: lockstep is off (the clock keeps running locally, so
+    // the game's time never jumps), the main mod and the lobby run again, and the next START begins a new run
+    if(lsnet::active&&lsnet::over&&at_title()){lsnet::active=false;ls_overlay=nullptr;log_line("lockstep net: the shared run is closed; back in the lobby");}
     if(lsnet::armed_start){
         lsnet::armed_start=false;lsnet::loading=true;
         char slot[24];snprintf(slot,sizeof(slot),"%d saveslot!",lsnet::load_slot);

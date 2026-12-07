@@ -217,6 +217,9 @@ inline Pad local_pad(bool with_keys){
 // Real input the game must not see in lockstep (it differs per PC): keyboard, mouse, controllers, and the window
 // events that differ (focus, the mouse entering or leaving, minimising). Keys still reach our own UI first.
 inline int (*ui_key)(uint8_t *event); // online.cpp: dr_online_key
+// after a shared run (lsnet::over): the clock keeps running locally, and this copy's own keyboard and mouse reach the
+// game again, as before lockstep (its menus, the title and the lobby are its own)
+inline bool pass_local;
 inline bool hidden_in_lockstep(const uint8_t *e){
     uint32_t type;memcpy(&type,e,4);
     if(type>=0x300&&type<0x500)return true;
@@ -244,7 +247,7 @@ inline int poll_event_inner(uint8_t *ev){
         uint32_t type;memcpy(&type,ev,4);
         if(type>=0x600&&type<0x700){if(type==0x605||type==0x606||type==0x653||type==0x654)local_scan=true;continue;} // real controllers: ours to read
         if(type==0x300||type==0x301){uint32_t scan;memcpy(&scan,ev+16,4);if(scan<512)keys[scan]=type==0x300;}
-        if(clock_state.active&&hidden_in_lockstep(ev)){if(ui_key&&(type==0x300||type==0x301))ui_key(ev);continue;} // (keys only: the mouse feeds aim)
+        if(clock_state.active&&!pass_local&&hidden_in_lockstep(ev)){if(ui_key&&(type==0x300||type==0x301))ui_key(ev);continue;} // (keys only: the mouse feeds aim)
         return got;
     }
 }
