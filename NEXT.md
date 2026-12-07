@@ -120,6 +120,17 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   under the survivors; in the dark they still show where a friend is. Tests, all from the real START: 2 players own
   cameras 70/70 checks; 4 players votes (voters f, 2-2 tie by the same d20 on all four, 3-1 majority, each tag in its
   player's colour) 450/450 checks; 4 players rings 270/270 checks.
+- **Less input lag: WORKING on the bench.** Inputs go as unreliable windows (every pad not yet confirmed, resent
+  every 15 ms while waiting), so a lost packet costs one resend, not a reliable retry. The host measures round trips
+  (Ping/Pong every 15 frames; the fake Steam's ping is always 1) and sets the input delay for everyone (SetDelay):
+  ceil(one way / 16.7 ms) + 1, from 2 to 15 frames, up at once, down only after 5 s. DRTC_LS_DELAY=n fixes it.
+  A copy that waits for input moves its 60-a-second schedule back by the wait (lockstep.h t0), so it doesn't
+  hurry and wait again. Each copy logs delay, hitches (waits over 10 ms) and the time waited every 10 s.
+  Latency hiding (lsview): your own survivor and your camera are drawn ahead by the moves you've pressed but
+  that aren't simulated yet (stick x learned speed, up to 48 px); drawing only, the shared state is untouched
+  (DRTC_LS_NO_PREDICT=1 turns it off). Test, 3 players, 60 ms lag + 20 ms jitter + 5% loss each: delay 12-13,
+  0-3 hitches per 10 s on every copy (the host had ~90 before the schedule fix), 196/196 checks, 0 split.
+  Not yet: a real two-PC test of how it feels.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
