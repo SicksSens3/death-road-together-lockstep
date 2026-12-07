@@ -6,7 +6,7 @@ param([string]$GameDir='',[string]$Zip='',[switch]$NoPause)
 #   -GameDir <folder>  the game's folder, if Steam can't tell us
 #   -Zip <file>        install this Online-Mod.zip instead of downloading
 $ErrorActionPreference='Stop'
-$repo='SicksSens3/death-road-together'
+$repo='SicksSens3/death-road-together-lockstep'
 function Say($text,$color='Gray'){Write-Host $text -ForegroundColor $color}
 function Find-Game{
     $steam=(Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction SilentlyContinue).SteamPath

@@ -1,5 +1,5 @@
 // Updates from GitHub (Death Road Together). At start a background thread asks GitHub for the newest
-// release of SicksSens3/death-road-together; when its version is newer than this install's
+// release of SicksSens3/death-road-together-lockstep; when its version is newer than this install's
 // (overlay-manifest.json "version"), the title screen shows an UPDATE button. Clicking it starts
 // "Online Mod\Update Online.ps1", which waits for the game to close, downloads the release's
 // Online-Mod.zip, checks its SHA-256 against GitHub's digest, installs it, reruns setup and starts the
@@ -61,7 +61,7 @@ static DWORD WINAPI check_now(void *){
     const char *api=getenv("DRTC_UPDATE_API");
     wchar_t url[512];
     if(api&&*api)MultiByteToWideChar(CP_UTF8,0,api,-1,url,512);
-    else wcscpy(url,L"https://api.github.com/repos/SicksSens3/death-road-together/releases/latest");
+    else wcscpy(url,L"https://api.github.com/repos/SicksSens3/death-road-together-lockstep/releases/latest");
     auto body=http_get(url);
     if(body.size()<2){log_line("Update check: no answer from GitHub.");return 0;}
     const char *json=body.data();

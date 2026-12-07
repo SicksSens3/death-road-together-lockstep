@@ -239,6 +239,24 @@ static void log_line(const char *text){
     char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\online.log",save_dir);
     FILE *f=fopen(path,"a");if(f){fprintf(f,"%llu %s\n",(unsigned long long)GetTickCount64(),text);fclose(f);}
 }
+#include "lockstep.h"
+// Lockstep probe (DRTC_LS_PROBE=1): where prog.exe's imports point when we start, and whether the game opens
+// controllers after that.
+static int (__cdecl *ls_real_num_joysticks)();
+static void *(__cdecl *ls_real_gc_open)(int);
+static int __cdecl ls_probe_num_joysticks(){int n=ls_real_num_joysticks();static int k;if(k++<5){char t[96];snprintf(t,sizeof(t),"lockstep probe: SDL_NumJoysticks -> %d",n);log_line(t);}return n;}
+static void *__cdecl ls_probe_gc_open(int i){void *h=ls_real_gc_open(i);char t[96];snprintf(t,sizeof(t),"lockstep probe: SDL_GameControllerOpen(%d) -> %p",i,h);log_line(t);return h;}
+static void ls_probe(){
+    static const char *const names[][2]={{"SDL2.dll","SDL_GetTicks"},{"SDL2.dll","SDL_PollEvent"},{"SDL2.dll","SDL_GL_SwapWindow"},
+        {"SDL2.dll","SDL_NumJoysticks"},{"SDL2.dll","SDL_GameControllerOpen"},{"SDL2.dll","SDL_GameControllerGetAxis"},
+        {"SDL2.dll","SDL_JoystickGetAxis"},{"msvcrt.dll","time"},{"msvcrt.dll","clock"}};
+    for(auto &n:names){
+        void **slot=lockstep::import_slot(n[0],n[1]);char at[160]="(no import)";if(slot)lockstep::where(*slot,at,sizeof(at));
+        char t[256];snprintf(t,sizeof(t),"lockstep probe: %s!%s -> %s",n[0],n[1],at);log_line(t);
+    }
+    ls_real_num_joysticks=(int(__cdecl*)())lockstep::patch_import("SDL2.dll","SDL_NumJoysticks",(void*)ls_probe_num_joysticks);
+    ls_real_gc_open=(void*(__cdecl*)(int))lockstep::patch_import("SDL2.dll","SDL_GameControllerOpen",(void*)ls_probe_gc_open);
+}
 static void set_status(const char *s){snprintf(status_text,sizeof(status_text),"%s",s);log_line(s);}
 static bool load_access(){
     char list[2048];DWORD n=GetPrivateProfileStringA("Access","AllowedSteamIDs","",list,sizeof(list),config_path);
@@ -1127,6 +1145,7 @@ extern "C" __declspec(dllexport) int __cdecl dr_online_start(const char *game,co
     else set_status("Launch from the Online Mod folder to verify the installed mod pack and cosmetics.");
     clear_party();if(available&&game_mode)register_invites();
     if(game_mode)update::begin();
+    if(game_mode&&getenv("DRTC_LS_PROBE"))ls_probe();
     if(game_mode){
         console_ready=install_console_view();
         if(!mission_install())log_line("Mission adapter unavailable for this executable.");
