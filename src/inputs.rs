@@ -117,6 +117,7 @@ impl Bot {
 pub fn end_frame(n: u32) {
     let mut s = STATE.lock().unwrap();
     if !s.started { start(&mut s); }
+    crate::seats::frame(n, players()); // (who plays whom: the same on every copy)
     let target = n + 1 + delay();
     let mut produced: Entry = [None; MAX_FAKE];
     if let Some((f, seed)) = crate::config::get("bot_reseed").and_then(|v| { let (a, b) = v.split_once(':')?; Some((a.trim().parse::<u32>().ok()?, b.trim().parse::<u64>().ok()?)) }) {

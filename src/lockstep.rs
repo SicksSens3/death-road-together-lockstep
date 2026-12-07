@@ -36,9 +36,12 @@ pub fn enabled() -> bool {
         || crate::config::get("replay").is_some() || crate::config::get("net").is_some() || steam_online())
 }
 
-/// The host (player 0) plays as the game's own keyboard player, P1: online through Steam (the game makes
-/// P1 the keyboard and controllers P2 and up), or host_keyboard = 1 in tests.
-pub fn host_keyboard() -> bool { steam_online() || crate::config::flag("host_keyboard") }
+/// The host (player 0) plays as the game's own keyboard player: only with host_keyboard = 1 (an old test
+/// mode). Online, every player is a fake controller, the host included: player k is controller k, which
+/// the game gives to P(k+1) (seats.rs). The game's keyboard player is P1, and so is controller 0, so a
+/// keyboard host plus one controller put two people on P1 (the 0.3.5 real test). Injected keys and mouse
+/// positions (a fraction of differently sized windows) were also the likely start desync.
+pub fn host_keyboard() -> bool { crate::config::flag("host_keyboard") }
 
 /// online = steam: the lobby first, then lockstep with its players (PLAY OFFLINE turns it all off).
 pub fn steam_online() -> bool { crate::config::get("online").map_or(false, |v| v.trim() == "steam") }

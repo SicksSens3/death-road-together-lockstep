@@ -27,6 +27,7 @@ mod net;
 mod pad;
 mod probe;
 mod real;
+mod seats;
 mod steam;
 mod update;
 mod vote;
