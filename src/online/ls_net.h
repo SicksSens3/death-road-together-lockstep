@@ -2,6 +2,7 @@
 // only its own controller. Messages ride the existing authenticated Steam connection, marked "LS" (handled before the
 // main mod's packet decoder): guests send to the host, the host relays to everyone. Each copy waits at the end of a
 // frame until it has every player's pad for the next one (input delay Delay frames), so all copies step together.
+static void ls_vote_step(uint32_t f,lockstep::Pad *in,int players); // ls_vote.h
 namespace lsnet {
 constexpr uint32_t Delay=3;
 enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4};
@@ -87,7 +88,9 @@ static void frame_end(uint32_t f){
         if(now-start>30000){log_line("lockstep net: no input for 30 s; going on with neutral pads");break;}
         Sleep(0);
     }
-    for(int k=0;k<4;k++)lockstep::set_pad(k,k<players?slot(f+1).pad[k]:lockstep::Pad{},lockstep::virtual_ms());
+    lockstep::Pad in[4];for(int k=0;k<4;k++)in[k]=k<players?slot(f+1).pad[k]:lockstep::Pad{};
+    ls_vote_step(f+1,in,players); // shared choice screens: everyone votes (the menu gets neutral pads meanwhile)
+    for(int k=0;k<4;k++)lockstep::set_pad(k,in[k],lockstep::virtual_ms());
     // the run ends when the game-over screen closes: from there each player is back in their own title menus (save
     // slots, profiles), which aren't shared, so the session stops here, on the same frame on every copy
     if(((int(__cdecl*)())uintptr_t(0x4069e0))()==0x4d13f0)on_game_over=true; // _state_current: _game_over_state

@@ -321,7 +321,7 @@ static void ls_experiment_frame(uint32_t frame){
         char line[240];snprintf(line,sizeof(line),"lockstep: f %u h %016llx n %u rng %08x grng %08x mt %u st %x/%d cursor %d pick %d pad0 %d,%d %x",frame,(unsigned long long)hh,hl,*(volatile uint32_t*)lockstep::RngState,*(volatile uint32_t*)0x9d6284,*(volatile uint32_t*)0x530320,st,*(volatile int*)0x530320-*(volatile int*)0x86ca74,
             *(volatile int*)0x962a3c,*(volatile int*)0x962a44,lockstep::pads[0].axes[0],lockstep::pads[0].axes[1],lockstep::pads[0].buttons);log_line(line);
         if(getenv("DRTC_LS_BUTTONS")){ // TEST ONLY: the native buttons on screen (label, handler, state bytes)
-            int n=*(volatile int*)0x6ca2e0;char b[600];int k=snprintf(b,sizeof(b),"lockstep: f %u pad1 %d,%d %x btns %d:",frame,lockstep::pads[1].axes[0],lockstep::pads[1].axes[1],lockstep::pads[1].buttons,n);
+            int n=*(volatile int*)0x6ca2e0;char b[600];int k=snprintf(b,sizeof(b),"lockstep: f %u text %d/%d %d %d pad1 %d,%d %x btns %d:",frame,*(volatile int*)0x962848,*(volatile int*)0x96284c,*(volatile int*)0xa11644,*(volatile int*)0x962a40,lockstep::pads[1].axes[0],lockstep::pads[1].axes[1],lockstep::pads[1].buttons,n);
             for(int i=0;i<n&&i<12&&k<560;i++){auto p=(const uint8_t*)0x6ca300+0x150*i;const char *l=*(const char*const*)(p+0xc8);
                 k+=snprintf(b+k,sizeof(b)-k," [%.14s %x %02x%02x%02x%02x]",l&&uintptr_t(l)>0x10000?l:"-",*(const uint32_t*)(p+0xe0),p[0xbc],p[0xbd],p[0xbe],p[0xbf]);}
             log_line(b);
@@ -1136,6 +1136,7 @@ static void update_tick(){update::tick();}
 #include "party_game.h"
 #include "mission_game.h"
 #include "vote_game.h"
+#include "ls_vote.h" // lockstep votes and dice
 
 #include "progression.h"
 #include "mission_panel.h"

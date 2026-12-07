@@ -66,7 +66,26 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   Bench: `tests/bench.ps1 -Root lockstep_test -Players 2 -SkipTutorial -Env "1:DRTC_LS_NET_START=20000;
   1:DRTC_LS_FIXTURE=<lockstep_test>ixtures2;1:DRTC_LS_BOT=1;2:DRTC_LS_BOT=1"` (fixtures2: Samir + Rosa).
   Result: one game (same zombies, P1 and P2 each moving on their own), 60 fps, no input waits; player 2 took Rosa at
-  frame 2331 on both; in sync for 237 checks (to frame 14220, ~4 min), then SPLIT from frame 14280. Investigating.
+  frame 2331 on both; in sync for 237 checks (to frame 14220, ~4 min), then SPLIT from frame 14280.
+  **The split, solved (66f2afb):** it came after the bots' party died: game over -> title -> START GAME -> New Game ->
+  a slot. The host went on to character creation, the guest's handler stopped after cyoa-start-result (a lobby
+  guest's title flow; not chased further). Title menus read each player's own save slots and aren't shared, so the
+  shared session now ends when the game-over screen closes (same frame on every copy: "the run is over"). Also: keys
+  typed before the sync sat in the game's key buffer (`_keybuf`/`_inkey`, `_events` ring) on one copy only; emptied
+  at the sync (`_input_clear_buffer` 0x4042b0, 0x529304/8, 0x529320). 2 players: 236 checks matched, 0 split.
+- **Votes and dice: WORKING (2026-12-07), src/online/ls_vote.h.** On a shared choice screen (cyoa modal 0x4d1344 /
+  0x4d1354 with native choice buttons, handler `_cyoa_btn_choice` 0x4329e0), every copy runs the same vote from the
+  synced pads at frame end: up/down moves that player's cursor, A votes, B takes it back; the menu gets neutral pads.
+  Everyone with a character votes; most votes wins; a tie -> d20 roll-off (the main mod's dice art, numbers from a
+  xorshift seeded by the ballot frame and the run seed, so every copy rolls the same); one-choice screens (OK) go on
+  with anyone's A; 15 s after the first vote non-voters are skipped. The winner goes in like the main mod's host
+  (0x13e8 = 0x13ec, 0x179c = 0x17a4 = winner, 0x17a0 = 1) on the same frame everywhere. Paint tags (player colours)
+  on the voted choice, a faint tag on each cursor. Nothing extra on the network. Test switch DRTC_LS_VOTE_SPREAD=1
+  (player k's cursor starts on choice k: ties). Results: 2 players, ties and dice identical on both copies, 0 split;
+  **4 players** (fixtures4: Samir, Rosa, Kendra, Theo): every copy a different player with its own character, 630
+  checks matched, 0 split; 2-2 tie by dice and 3-1 majority identical on all four.
+  Known limit: the event text types out in drawing only (no simulation value says when the buttons appear), so a
+  player can vote before the choices are drawn. People wait to read; bots don't.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
