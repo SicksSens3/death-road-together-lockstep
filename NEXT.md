@@ -25,6 +25,23 @@ pointer is stale): function names like `_human_buddy_join_logic`, `_controls_get
 patched runtime exe (GameCache/prog.exe, sha256 250ad548...) keeps the same layout; it differs from stock in ~1283
 bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds a `.drmod` section at 0xa60000.
 
+**Status (end of 2026-12-06), branch sicks/lockstep-v2:**
+- Main mod tree imported (f941af7); updater and installer point at this repo (it has no releases, so nothing
+  overwrites a lockstep install). Bench: `tests/bench.ps1` (wraps two_copies.ps1: opens the owner's game pause
+  menu with Esc if it's in front, copies at low priority on the second monitor), root `~/Desktop/projects/lockstep_test`
+  (a copy of online_test; never share online_test with the main repo's bench). Save fixture: lockstep_test/fixtures/0.save.
+- `src/online/lockstep.h`: import hooks (Moki's bridge doesn't patch imports; dr_online_start runs before the game opens
+  controllers), virtual clock, frame end, four fake controllers always, the local controller on fake 0 before lockstep,
+  real input hidden in lockstep (keys still go to dr_online_key), a seeded bot, a state hash.
+- Lessons: (1) the virtual clock must continue each copy's own real time (a jump either way stalls the game's frame
+  limiter, which sleeps for target - now); (2) let polls advance time past +16 ms per frame (cap 1000), or the limiter
+  waits forever; (3) the sync point must be INSIDE the load handler (`main-event-do-load` redirected to
+  `dr-ls-sync filesave{ game-load-continue }`, re-bound after every VM rebuild in bind_online_vm), not at the eval;
+  (4) every copy gets one identical FOCUS_GAINED at the sync (the game pauses the road when it thinks it lost focus).
+- Experiment (DRTC_LS_EXPERIMENT=ms, DRTC_LS_FIXTURE, DRTC_LS_FRAMES=a-b): two copies loading the save 13 s apart, the
+  same bot on pad 0: identical every frame through frame 660 (11 s); they split between 660 and 720. Investigating.
+- Seen: copies ran slower than 60 fps in the 150 s run (37 hash lines in ~138 s); check pacing / BelowNormal priority.
+
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
    r5 bridge calling dr_online_start/tick/key/stop) is how our DLL runs.

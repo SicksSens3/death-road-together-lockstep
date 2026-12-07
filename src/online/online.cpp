@@ -247,6 +247,13 @@ static lockstep::Bot ls_bot;
 static void ls_experiment_frame(uint32_t frame){
     // the next frame's pads: a seeded bot on pad 0 (the same on every copy), the others neutral
     lockstep::set_pad(0,ls_bot.step(),lockstep::virtual_ms());
+    static unsigned from=0,to=240;static bool read;
+    if(!read){read=true;if(const char *w=getenv("DRTC_LS_FRAMES"))sscanf(w,"%u-%u",&from,&to);}
+    if(frame>=from&&frame<=to){ // frame by frame (DRTC_LS_FRAMES=a-b, default 0-240): where two copies first differ
+        int st=((int(__cdecl*)())(uintptr_t)0x4069e0)();
+        char line[200];snprintf(line,sizeof(line),"lockstep: f %u rng %08x state %x cursor %d pick %d pad0 %d,%d %x",frame,*(volatile uint32_t*)lockstep::RngState,st,
+            *(volatile int*)0x962a3c,*(volatile int*)0x962a44,lockstep::pads[0].axes[0],lockstep::pads[0].axes[1],lockstep::pads[0].buttons);log_line(line);
+    }
     if(frame==600)for(unsigned id=0;id<6;id++){
         auto t=(const uint8_t*)(lockstep::Things+id*lockstep::ThingSize);char line[200];
         snprintf(line,sizeof(line),"lockstep: thing %u: %02x %02x %02x %02x %02x %02x %02x %02x pos %.1f,%.1f",id,t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],*(const float*)(t+0x2c),*(const float*)(t+0x30));log_line(line);
@@ -254,6 +261,26 @@ static void ls_experiment_frame(uint32_t frame){
     if(frame%60)return;
     uint32_t rng;unsigned live;uint64_t h=lockstep::state_hash(&rng,&live);
     char t[160];snprintf(t,sizeof(t),"lockstep: frame %u hash %016llx rng %08x things %u",frame,(unsigned long long)h,rng,live);log_line(t);
+}
+// The sync point: a native the load handler calls right before the save loads, the same step of the same frame on
+// every copy. It pins the RNG and starts the virtual clock. (The VM is rebuilt when a run starts or continues, so the
+// redirect is made again after each rebuild: bind_online_vm calls ls_bind_sync.)
+static bool ls_sync_armed;
+static void ls_sync_native(void *){
+    if(!ls_sync_armed)return;
+    ls_sync_armed=false;
+    ls_bot.rng=0x9E3779B97F4A7C15ull*7|1;
+    lockstep::frame_end_hook=ls_experiment_frame;
+    lockstep::start_clock(lockstep::real_get_ticks(),1700000000,12345); // (continues this copy's time: a jump either way stalls the frame limiter)
+    log_line("lockstep: sync: clock started in the load handler");
+}
+static void ls_bind_sync(){
+    if(!ls_sync_armed)return;
+    void *vm=(void*)0xa3fb20;
+    ((void*(__cdecl*)(void*,const char*,void*,int))(uintptr_t)0x4242a0)(vm,"dr-ls-sync",(void*)ls_sync_native,0);
+    ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)(": dr-ls-load dr-ls-sync filesave{ game-load-continue } ; ' dr-ls-load to main-event-do-load");
+    auto find=(void*(__cdecl*)(void*,const char*))(uintptr_t)0x4252c0;
+    char t[160];snprintf(t,sizeof(t),"lockstep: sync bound (dr-ls-sync %p, dr-ls-load %p, game-load-continue %p)",find(vm,"dr-ls-sync"),find(vm,"dr-ls-load"),find(vm,"game-load-continue"));log_line(t);
 }
 static void ls_log_thunks(const char *when){
     static const struct {const char *name;uintptr_t at;} thunks[]={{"SwapWindow",0x4c8038},{"GetTicks",0},{"PollEvent",0}};
@@ -277,10 +304,8 @@ static void ls_experiment_tick(){
         char from[MAX_PATH],to[MAX_PATH];snprintf(from,sizeof(from),"%s\\%s",fixture?fixture:".",name);snprintf(to,sizeof(to),"%s\\%s",save_dir,name);
         if(!CopyFileA(from,to,FALSE)){char t[600];snprintf(t,sizeof(t),"lockstep: couldn't copy %s",from);log_line(t);}
     }
-    ls_bot.rng=0x9E3779B97F4A7C15ull*7|1;
-    lockstep::frame_end_hook=ls_experiment_frame;
-    lockstep::start_clock(lockstep::real_get_ticks(),1700000000,12345); // (continues this copy's time: a jump either way stalls the frame limiter)
-    log_line("lockstep: experiment: clock started, loading the run");
+    ls_sync_armed=true;ls_bind_sync();
+    log_line("lockstep: experiment: loading the run (the clock starts inside the load handler)");
     ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)("0 saveslot! cyoa{ continue-the-saved-game-here }");
 }
 static void set_status(const char *s){snprintf(status_text,sizeof(status_text),"%s",s);log_line(s);}
@@ -1120,6 +1145,7 @@ static void bind_online_vm(){
     FN(0x4242a0,void*,void*,const char*,void*,int)(vm,"dr-online-pack-native",(void*)ui_pack,0);
     FN(0x48fb60,void,const char*)("' dr-online-command-native to dr-online-command ' dr-online-status-native to dr-online-status ' dr-online-lobby-native to dr-online-lobby ' dr-online-pack-native to dr-online-pack");
     online_marker_pending=FN(0x4252c0,void*,void*,const char*)(vm,"dr-mark-online-vm")!=nullptr;
+    ls_bind_sync();
 }
 static int __cdecl load_online_boot(const char *path){
     int result=FN(0x48fc20,int,const char*)(path);

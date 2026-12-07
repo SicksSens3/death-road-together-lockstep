@@ -75,7 +75,7 @@ inline uint32_t __cdecl hook_get_ticks(){
     auto &c=clock_state;
     if(!c.active)return real_get_ticks();
     if(GetCurrentThreadId()!=c.main_thread)return virtual_ms(); // (audio threads: no count)
-    uint32_t extra=c.calls<16?c.calls:16;c.calls++;
+    uint32_t extra=c.calls<1000?c.calls:1000;c.calls++; // (a limiter that waits past +16 ms must still get there: the poll count is the game's own, so still deterministic)
     return virtual_ms()+extra;
 }
 inline int32_t __cdecl hook_time(int32_t *out){
@@ -102,7 +102,9 @@ inline uint64_t state_hash(uint32_t *rng,unsigned *live){
     mix(n);*live=n;return h;
 }
 
+inline void *game_window;
 inline void __cdecl hook_swap_window(void *window){
+    game_window=window;
     auto &c=clock_state;
     if(c.active){
         c.frame++;c.calls=0;
@@ -117,15 +119,6 @@ inline void __cdecl hook_swap_window(void *window){
     }
     else local_frame();
     real_swap_window(window);
-}
-
-// Start the virtual clock now (on the game's thread), at the same point of the game on every copy.
-inline void start_clock(uint32_t base_ms,int32_t start_time,uint32_t rng){
-    auto &c=clock_state;
-    c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();
-    QueryPerformanceFrequency(&c.freq);QueryPerformanceCounter(&c.t0);
-    *(volatile uint32_t*)RngState=rng;
-    c.active=true;
 }
 
 // ---------------------------------------------------------------- fake controllers (pad.rs, localpad.rs)
@@ -292,6 +285,19 @@ struct Bot {
         return p;
     }
 };
+
+// Start the virtual clock now (on the game's thread), at the same point of the game on every copy.
+inline void start_clock(uint32_t base_ms,int32_t start_time,uint32_t rng){
+    auto &c=clock_state;
+    c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();
+    QueryPerformanceFrequency(&c.freq);QueryPerformanceCounter(&c.t0);
+    *(volatile uint32_t*)RngState=rng;
+    c.active=true;
+    // every copy gets the same single "focus gained" now (real focus changes differ per PC and are hidden in
+    // lockstep, and the game pauses the road when it thinks it lost focus)
+    static auto window_id=(uint32_t(__cdecl*)(void*))GetProcAddress(GetModuleHandleA("SDL2.dll"),"SDL_GetWindowID");
+    Event e=event(0x200,virtual_ms());uint32_t id=game_window&&window_id?window_id(game_window):1;memcpy(e.b+8,&id,4);e.b[12]=12;push(e);
+}
 
 // Once, at dr_online_start (before the game opens controllers): the import hooks. Each passes straight through
 // until lockstep starts.
