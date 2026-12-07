@@ -13,7 +13,10 @@ namespace lsnet {
 // until the frame number catches up). The host sets it from the measured round trips (DRTC_LS_DELAY=n: fixed).
 constexpr uint32_t Delay=3,MaxDelay=15,Window=24;
 static uint32_t delay=Delay,sent_to,applied; // sent_to: the last frame our pad is in; applied: the last frame applied
-enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8};
+enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10};
+// the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
+// the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
+static uint8_t ready_mask,count_left;static uint64_t count_from;
 struct Slot{lockstep::Pad pad[4];uint8_t have=0;uint32_t frame=0;};
 static Slot ring[256];
 static bool active,armed_start;static int me=-1,players=0;
@@ -109,6 +112,12 @@ static void receive(int from,const uint8_t *b,size_t n){
             over=true;quit_to_title=true;log_line("lockstep net: the host left; shared session ended");
         }else left_at[k]=f;
         break;}
+    case ReadyUp:{ // guest -> host: READY UP pressed (b[3]: 1 ready, 0 not)
+        if(!hosting||n!=4||from<0||from>2||active)return;
+        uint8_t bit=uint8_t(2u<<from);if(b[3])ready_mask|=bit;else ready_mask&=uint8_t(~bit);break;}
+    case LobbyState:{
+        if(hosting||n!=5||active||b[4]>5)return;
+        ready_mask=b[3];count_left=b[4];break;}
     case Hash:{
         if(!hosting||n!=15||from<0||from>2)return;
         uint32_t f;uint64_t h;memcpy(&f,b+3,4);memcpy(&h,b+7,8);
@@ -262,11 +271,55 @@ static void seats_frame(uint32_t f){
 static void frame_hook(uint32_t f){frame_end(f);if(!over)seats_frame(f);}
 }
 namespace lsnet{static bool loading;}
+// The lobby (the owner's design): guests press READY UP (a paint blob in their colour shows on their card), the host
+// presses START; once every player in the lobby is ready a 5-second countdown runs on every screen, then the run
+// starts. Anyone un-readying (or the host pressing START again, or someone leaving) stops the countdown.
+static void ls_lobby_go(); // party_game.h: check the seats and send GO
+static void ls_lobby_draw(); // ls_menu.h
+static bool at_title();
+namespace lsnet{
+static int my_seat(){for(int i=0;i<4;i++)if(seats[i].id==self_id)return i;return -1;}
+static void toggle_ready(){ // a guest's READY UP button
+    int k=my_seat();if(hosting||!lobby_id||active||k<1||!peers[0].connection)return;
+    bool on=!(ready_mask&(1u<<k));uint8_t m[4]={'L','S',ReadyUp,uint8_t(on)};send_raw(peers[0],m,4);
+    if(on)ready_mask|=uint8_t(1u<<k);else ready_mask&=uint8_t(~(1u<<k));
+    log_line(on?"lockstep lobby: ready":"lockstep lobby: not ready");
+}
+static uint8_t lobby_need(){ // host: the guests in the lobby
+    uint8_t need=0;for(int i=0;i<3;i++)if(peers[i].connection&&peers[i].session.phase==drnet::Phase::Ready&&seats[i+1].id)need|=uint8_t(2u<<i);
+    return need;
+}
+static void lobby_tick(){
+    const bool in_lobby=ls_online&&lobby_id&&!active&&!loading&&!party_active;
+    if(in_lobby&&at_title())ls_overlay=ls_lobby_draw;else if(ls_overlay==ls_lobby_draw)ls_overlay=nullptr;
+    if(!in_lobby){ready_mask=0;count_left=0;count_from=0;return;}
+    uint64_t now=GetTickCount64();
+    if(hosting){
+        uint8_t need=lobby_need();ready_mask&=uint8_t(need|1);if(!need)ready_mask=0;
+        bool all=need&&(ready_mask&1)&&(ready_mask&need)==need;
+        if(!all){if(count_from)log_line("lockstep lobby: countdown stopped");count_from=0;}
+        else if(!count_from){count_from=now;log_line("lockstep lobby: everyone is ready, countdown");}
+        count_left=count_from?uint8_t(5-std::min<uint64_t>(5,(now-count_from)/1000)):0;
+        if(count_from&&now-count_from>=5000){count_from=0;ready_mask=0;count_left=0;ls_lobby_go();return;}
+        static uint8_t sent_mask=0xff,sent_left=0xff;static uint64_t sent_at;
+        if(ready_mask!=sent_mask||count_left!=sent_left||now-sent_at>1000){
+            sent_mask=ready_mask;sent_left=count_left;sent_at=now;
+            uint8_t m[5]={'L','S',LobbyState,ready_mask,count_left};send_to_guests(m,5);
+        }
+    }else{ // TEST ONLY: DRTC_LS_TEST_READY=ms: press READY UP that long after joining
+        static const char *t=getenv("DRTC_LS_TEST_READY");static uint64_t since;static bool done;
+        if(t&&!done&&peers[0].connection&&peers[0].session.phase==drnet::Phase::Ready&&my_seat()>0){
+            if(!since)since=now;if(now-since>=strtoull(t,nullptr,10)){done=true;toggle_ready();}
+        }
+    }
+}
+}
 // Each tick before lockstep: the host starts it (tests: DRTC_LS_NET_START=ms after the first tick, once
 // DRTC_LS_NET_PLAYERS (default 2) are connected; the run save from DRTC_LS_FIXTURE or the profile); every copy loads
 // the run when the start arrives, and the sync in the load handler starts the clock and the input stream.
 static uint64_t lsnet_watch;
 static void ls_net_tick(){
+    lsnet::lobby_tick();
     static const char *at=getenv("DRTC_LS_NET_START");static uint64_t first;static bool sent;
     if(at&&hosting&&lobby_id&&!sent){
         uint64_t now=GetTickCount64();if(!first)first=now;

@@ -226,13 +226,20 @@ static void enter_run(){
     // lockstep with guests in the lobby: START begins the shared run on every copy at once (ls_net.h). The seats'
     // characters are checked and the missing ones rolled here, and the final roster goes out before GO.
     if(ls_online&&lobby_id&&hosting&&[]{for(auto &p:peers)if(p.connection&&p.session.phase==drnet::Phase::Ready)return true;return false;}()){
-        if(!freeze_party())return;
-        party_active=false; // (the host-streaming run isn't used; the copies run the game themselves)
-        lsnet::host_start_new();return;
+        // START marks the host ready; the run starts after everyone's READY UP and a 5-second countdown
+        // (lsnet::lobby_tick, then ls_lobby_go). START again cancels.
+        if(lsnet::ready_mask&1){lsnet::ready_mask&=uint8_t(~1u);set_status("Start cancelled.");log_line("lockstep lobby: host cancelled the start");}
+        else{lsnet::ready_mask|=1;set_status("Starting once everyone is ready.");log_line("lockstep lobby: host pressed START");}
+        return;
     }
     clean_title_history();
     if(lobby_id&&hosting){uint8_t setup=6;broadcast(Type::Activity,&setup,1);setup_announced=true;} // guests: waiting screen
     FN(0x471fe0,void,void)();
+}
+static void ls_lobby_go(){ // the countdown ended: the shared run starts on every copy
+    if(!freeze_party())return;
+    party_active=false; // (the host-streaming run isn't used; the copies run the game themselves)
+    lsnet::host_start_new();
 }
 static int progress_baseline[128];
 static void received_award(unsigned key,unsigned amount){
@@ -531,7 +538,7 @@ static int card(void *button,int event){
 static void leave_lobby(){if(lobby_id&&!pending_call)leave(true);}
 static void open_extra(){eval_local("dr-extra");}
 static void invite(){if(guest_on_road&&!hosting){road_pause_key();return;}command=3;}
-static void toggle(){if(guest_on_road&&!hosting)eval_local("dr-road-roster");else command=6;}
+static void toggle(){if(guest_on_road&&!hosting)eval_local("dr-road-roster");else if(ls_online&&lobby_id&&!hosting&&!party_active)lsnet::toggle_ready();else command=6;}
 static uint8_t *title_control(void *callback,int tag=-1){
     for(int i=0;i<*(int*)0x6ca2e0;i++){
         auto b=btn(i);
@@ -730,6 +737,6 @@ static void party_frame(){
             b[0xbe]=road_state==RoadUnavailable;
         }else{*(const char**)(b+0xc8)="INVITE FRIENDS";b[0xbe]=0;}
     }
-    if(auto b=title_control((void*)toggle))*(const char**)(b+0xc8)=guest_on_road?"ROAD ROSTER":lobby_id&&!hosting?"GUEST":open_lobby?"OPEN LOBBY: ON":"OPEN LOBBY: OFF";
+    if(auto b=title_control((void*)toggle))*(const char**)(b+0xc8)=guest_on_road?"ROAD ROSTER":lobby_id&&!hosting?(ls_online?(lsnet::my_seat()>0&&(lsnet::ready_mask&(1u<<lsnet::my_seat()))?"READY!":"READY UP"):"GUEST"):open_lobby?"OPEN LOBBY: ON":"OPEN LOBBY: OFF";
 }
 

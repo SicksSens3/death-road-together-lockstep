@@ -131,6 +131,14 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   (DRTC_LS_NO_PREDICT=1 turns it off). Test, 3 players, 60 ms lag + 20 ms jitter + 5% loss each: delay 12-13,
   0-3 hitches per 10 s on every copy (the host had ~90 before the schedule fix), 196/196 checks, 0 split.
   Not yet: a real two-PC test of how it feels.
+- **Ready up and countdown (the owner's lobby design): WORKING.** In a lockstep lobby a guest's middle button is
+  READY UP / READY! (ReadyUp to the host); the host's START GAME marks the host ready (again: cancel). The host owns
+  the ready mask and countdown and sends them (LobbyState); once everyone in the lobby is ready, every screen shows
+  STARTING IN 5..1, then GO. A ready player gets a paint pin in their colour on their name card; one line in the
+  middle says what we wait for. Un-readying, START again or someone leaving stops it. Test only:
+  DRTC_LS_TEST_READY=ms (a guest readies that long after joining). Tests: 3 players (host START first, then the two
+  readies 30 s apart: countdown at the last one, GO 5 s later) 160/160 checks; 2 players 20/20.
+  Next: the host picks the game mode (shown to everyone) before the countdown; needs the mode's script variables.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
