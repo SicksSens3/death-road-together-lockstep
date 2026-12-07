@@ -1,5 +1,41 @@
 # Where we left off
 
+## 2026-12-06: back to pure lockstep, on top of the main mod (the owner decided)
+
+**Goal:** the same game as Death Road Together (death-road-together, the main mod), but every PC runs the real game in
+lockstep: the same pre-lobby on the title screen (LEADER / BUDDY cards, paint splats at 3/4 of the card, invites), the
+same votes (paint tags, our d20 dice), and the game's own animations, HUD, road and sound everywhere (free with lockstep).
+The owner chose "lockstep mode on the main mod": start from the main mod's C++ (lobby, vote art, dice, installer)
+in this repo, port the small Rust lockstep core into it, drop host streaming here. The Rust code stays in history.
+
+**Menus (the owner, 2026-12-06):** some are each player's own, some are shared.
+- Own (private overlays, outside the simulation, never pause or change only one copy; coop-anything lesson 100):
+  settings, character picking (the title lobby's waiting screen with its character pick), the pause screen.
+- Shared (the simulation, every copy at the same frame): in-run choices: event options, locations, map picks, the car.
+  Everyone votes with paint tags and dice; the game's menu gets neutral pads meanwhile; the winner goes in as the
+  menu's pick on every copy at the same frame.
+
+**Done: seats (branch sicks/seats, e0f1936).** Player k = fake controller k (host included), joy_base held at 0, a
+guest without a character takes the first free teammate (`_cycle_set_buddy`). Bot test over fake Steam: P2 took
+character 2 at frame 3124, the two moved apart, identical on both copies, no desync. Unknown: why P1's slot read
+empty from frame 4200 (likely the bots dying or swapping in the tutorial).
+
+**The game exe has its own symbol table** (COFF, after .rsrc at file offset 0x11f800, 8150 symbols; the PE header's
+pointer is stale): function names like `_human_buddy_join_logic`, `_controls_get_joyid`, `_team_at_loc`. Moki's
+patched runtime exe (GameCache/prog.exe, sha256 250ad548...) keeps the same layout; it differs from stock in ~1283
+bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds a `.drmod` section at 0xa60000.
+
+**Plan, in order:**
+1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
+   r5 bridge calling dr_online_start/tick/key/stop) is how our DLL runs.
+2. Lockstep core in C++: the virtual clock (SDL_GetTicks, time, clock), fake controllers (player k = controller k),
+   input stream with delay over the existing Steam sockets, the RNG check (0x567f60) every 60 frames, seats.
+   Lockstep starts at the host's START GAME: every copy gets the same RNG state, timers, settings and save.
+3. Shared menus: votes on the game's cyoa menus (the main mod's vote UI + dice), neutral pads meanwhile, the pick
+   at the same frame. Private menus as overlays (pause, settings).
+4. The pre-lobby: the main mod's cards and character pick feed CHARMAKE on every copy at START.
+5. Bench: two copies, bots, RNG/state hash over minutes; then a real two-PC test.
+
 ## The direction now: host-authoritative, like moki's mod (the owner decided 2026-11-29)
 
 **One PC (the host) runs the real game. The guests' games become screens and controllers:**

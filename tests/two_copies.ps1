@@ -1,0 +1,128 @@
+﻿param([int]$Seconds = 40, [int]$Players = 2, [string]$Shots = "", [int]$ShotEvery = 0, [string]$Root = "$HOME\Desktop\projects\online_test",
+      [string]$Keys = "", [string]$HostEval = "", [string]$GuestEval = "", [switch]$SkipTutorial, [switch]$Autoplay, [string]$Env = "", [switch]$NoHost, [string]$Dll = "")
+# Dll: use this dr_online.dll instead of Online Mod/overlay's (e.g. build/road-bench/Online Mod/overlay/dr_online.dll
+# from build.py --road-bench, whose host drives the road by itself with Env "1:DRTC_QA_ROAD_AUTOPICK=1").
+# NoHost: copy 1 doesn't create a lobby (plain title screens).
+# Env: extra variables per copy, "n:NAME=value;n:NAME=value".
+# Autoplay: the host votes for the first choice and closes road panels by itself (DRTC_TEST_AUTOPLAY).
+# HostEval / GuestEval: DRTC_TEST_EVAL for copy 1 / the others: "ms:script words|ms:script words".
+# SkipTutorial: each fresh profile starts with the tutorial counted as done.
+# Keys: presses sent to a copy's window, "player:key@second,..." (keys: enter esc space up down left right a-z),
+# e.g. "1:enter@20,1:down@22" presses Enter in copy 1 at 20 s and Down at 22 s.
+# TEST ONLY. Runs 2-4 copies of the online game on this PC, each as a different fake Steam user
+# (tests/fake_steam), with fresh, empty save folders. Copy 1 hosts (DRTC_TEST_HOST): it creates a lobby
+# and invites the others, who accept. Never touches the Steam install or the owner's saves.
+#   Root: a folder with ModdedGame (a clean game copy) and "Online Mod" (the mod), like online_test.
+#   Uses Online Mod/overlay/dr_online.dll (built by build.py) and target/fake_steam/steam_api.dll from this repo.
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$mod = Join-Path $Root 'Online Mod'
+$state = & (Join-Path $mod 'Launch Online.ps1') -PrepareOnly | ConvertFrom-Json
+$game = $state.Game
+# the merged DLL and the fake Steam (the real DLL kept beside it as steam_api_real.dll)
+if (-not $Dll) { $Dll = Join-Path $repo 'Online Mod\overlay\dr_online.dll' }
+Copy-Item $Dll (Join-Path $game 'dr_online.dll') -Force
+$realApi = Join-Path $game 'steam_api_real.dll'
+if (-not (Test-Path $realApi)) { Copy-Item (Join-Path $game 'steam_api.dll') $realApi }
+Copy-Item (Join-Path $repo 'target\fake_steam\steam_api.dll') (Join-Path $game 'steam_api.dll') -Force
+Get-ChildItem $game -Filter 'fake_steam_*.log' | Remove-Item
+[IO.File]::WriteAllText((Join-Path $game 'deathforth\mods\display.df'), "0 fullscreen`n", [Text.Encoding]::ASCII)
+$procs = @()
+for ($n = 1; $n -le $Players; $n++) {
+    $prof = Join-Path $Root "profile_$n"
+    if (Test-Path $prof) { Remove-Item -Recurse -Force $prof }
+    New-Item -ItemType Directory -Force (Join-Path $prof '.madgarden\DR2C') | Out-Null
+    if ($SkipTutorial) { Set-Content (Join-Path $prof '.madgarden\DR2C\gstats.save') "1 gstats{ ' tutorial-done } <to" -Encoding ascii }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $game 'prog.exe'
+    $psi.WorkingDirectory = $game
+    $psi.UseShellExecute = $false
+    $ev = $psi.EnvironmentVariables
+    $ev['APPDATA'] = $prof
+    $ev['DRTC_ONLINE_CONFIG'] = Join-Path $mod 'config'
+    $ev['DRTC_ONLINE_FINGERPRINT'] = $state.Fingerprint
+    $ev['SteamAppId'] = '252610'; $ev['SteamGameId'] = '252610'
+    $ev['DRTC_START_WINDOWED'] = '1'
+    $ev['SDL_AUDIODRIVER'] = 'dummy'
+    $ev['SDL_WINDOW_ACTIVATE_WHEN_SHOWN'] = '0'   # don't take focus from whatever the owner is doing
+    $ev['ComSpec'] = 'C:/no-shell-for-test-copies/cmd.exe'   # test copies never open web pages
+    $ev['DRTC_FAKE_STEAM'] = "$n"
+    $ev['DRTC_TEST_KEEP_FOCUS'] = '1'   # side-by-side windows: a focus loss would pause the game
+    if ($n -eq 1 -and -not $NoHost) { $ev['DRTC_TEST_HOST'] = '1' }
+    if ($n -eq 1 -and $HostEval) { $ev['DRTC_TEST_EVAL'] = $HostEval }
+    if ($n -eq 1 -and $Autoplay) { $ev['DRTC_TEST_AUTOPLAY'] = '1' }
+    foreach ($item in @(if ($Env) { $Env -split ';' })) { $who, $kv = $item -split ':', 2; if ([int]$who -eq $n) { $k, $v = $kv -split '=', 2; $ev[$k] = $v } }
+    if ($n -gt 1 -and $GuestEval) { $ev['DRTC_TEST_EVAL'] = $GuestEval }
+    $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Minimized
+    $procs += [System.Diagnostics.Process]::Start($psi)
+    Start-Sleep -Milliseconds 1500
+}
+Add-Type -ReferencedAssemblies System.Drawing @"
+using System; using System.Runtime.InteropServices; using System.Drawing;
+public class TwoSnap {
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+  public static void Key(IntPtr h, int vk) {
+    uint sc = MapVirtualKey((uint)vk, 0);
+    PostMessage(h, 0x100, (IntPtr)vk, (IntPtr)(1 | (sc << 16)));
+    System.Threading.Thread.Sleep(60);
+    PostMessage(h, 0x101, (IntPtr)vk, (IntPtr)(1 | (sc << 16) | (1u << 30) | (1u << 31)));
+  }
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint f);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  // move a window without activating it (SWP_NOACTIVATE | SWP_NOZORDER); restore a minimized one without focus
+  public static void Place(IntPtr h, int x, int y, int w, int hh) {
+    if (IsIconic(h)) ShowWindow(h, 4); // SW_SHOWNOACTIVATE
+    SetWindowPos(h, IntPtr.Zero, x, y, w, hh, 0x0010 | 0x0004);
+  }
+  public static void Save(IntPtr h, string path) {
+    RECT r; GetWindowRect(h, out r); if (r.R - r.L < 10) return;
+    var bmp = new Bitmap(r.R - r.L, r.B - r.T);
+    using (var g = Graphics.FromImage(bmp)) { var dc = g.GetHdc(); PrintWindow(h, dc, 2); g.ReleaseHdc(dc); }
+    bmp.Save(path);
+  }
+}
+"@
+$vk = @{ enter = 13; esc = 27; space = 32; left = 37; up = 38; right = 39; down = 40 }
+$presses = @(if ($Keys) { $Keys -split ',' | ForEach-Object { $p, $rest = $_.Trim() -split ':'; $k, $at = $rest -split '@'; [pscustomobject]@{ Player = [int]$p; Key = $k; At = [int]$at } } })
+# the copies go on a secondary monitor (the owner may be using the main one), stacked, never focused
+Add-Type -AssemblyName System.Windows.Forms
+$screen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary } | Select-Object -First 1
+if (-not $screen) { $screen = [System.Windows.Forms.Screen]::PrimaryScreen }
+$b = $screen.WorkingArea
+$cols = if ($Players -gt 3 -or $b.Width -gt $b.Height) { 2 } else { 1 }
+$cw = [int]($b.Width / $cols); $ch = [int][Math]::Min($cw * 9 / 16, $b.Height / [Math]::Ceiling($Players / $cols))
+$placed = @{}
+function Place-Copies {
+    for ($n = 1; $n -le $Players; $n++) {
+        if ($placed[$n]) { continue }
+        $pr = $procs[$n - 1]; $pr.Refresh()
+        if ($pr.HasExited -or $pr.MainWindowHandle -eq [IntPtr]::Zero) { continue }
+        $i = $n - 1; $x = $b.X + ($i % $cols) * $cw; $y = $b.Y + [Math]::Floor($i / $cols) * $ch
+        [TwoSnap]::Place($pr.MainWindowHandle, $x, $y, $cw, $ch); $placed[$n] = $true; if ($t -le 1) { Write-Host "placed copy $n at $x,$y" }
+    }
+}
+Place-Copies
+$t = 0
+while ($t -lt $Seconds) {
+    Start-Sleep -Seconds 1; $t++
+    if ($t -le 20 -or ($t % 10) -eq 0) { $placed = @{}; Place-Copies }
+    foreach ($k in ($presses | Where-Object { $_.At -eq $t })) {
+        $code = if ($vk.ContainsKey($k.Key)) { $vk[$k.Key] } else { [int][char]$k.Key.ToUpper() }
+        $proc = $procs[$k.Player - 1]; $proc.Refresh(); [TwoSnap]::Key($proc.MainWindowHandle, $code)
+    }
+    if ($Shots -and $ShotEvery -gt 0 -and ($t % $ShotEvery) -eq 0) {
+        for ($n = 1; $n -le $Players; $n++) { $procs[$n - 1].Refresh(); if (-not $procs[$n - 1].HasExited -and $procs[$n - 1].MainWindowHandle -ne [IntPtr]::Zero) { [TwoSnap]::Save($procs[$n - 1].MainWindowHandle, "${Shots}_t${t}_p$n.png") } }
+    }
+}
+foreach ($p in $procs) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+for ($n = 1; $n -le $Players; $n++) {
+    "--- player $n online.log"
+    Get-Content (Join-Path $Root "profile_$n\.madgarden\DR2C\online.log") -ErrorAction SilentlyContinue | Select-Object -Last 15
+    "--- player $n fake steam"
+    Get-Content (Join-Path $game "fake_steam_$n.log") -ErrorAction SilentlyContinue | Select-Object -Last 10
+}
