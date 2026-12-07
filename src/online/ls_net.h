@@ -12,7 +12,8 @@ namespace lsnet {
 // apply different pads to a frame (growing: the skipped frames repeat the current pad; shrinking: nothing new is sent
 // until the frame number catches up). The host sets it from the measured round trips (DRTC_LS_DELAY=n: fixed).
 constexpr uint32_t Delay=3,MaxDelay=15,Window=24;
-static uint32_t delay=Delay,sent_to,applied; // sent_to: the last frame our pad is in; applied: the last frame applied
+static uint32_t delay=Delay,sent_to,applied;
+static uint32_t start_delay; // the delay a run starts with (GO carries it, so every copy starts the same) // sent_to: the last frame our pad is in; applied: the last frame applied
 enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10};
 // the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
 // the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
@@ -63,7 +64,9 @@ static bool gone(int k,uint32_t f){return left_at[k]&&f>=left_at[k];}
 
 static Slot &slot(uint32_t f){Slot &s=ring[f&255];if(s.frame!=f){s=Slot{};s.frame=f;}return s;}
 static void send_raw(Peer &p,const uint8_t *data,size_t n,bool reliable=true){
-    if(!p.connection)return;
+    // only to a peer past the handshake: before that its copy decodes everything as the main mod's packets, and an
+    // "LS" message there is invalid (it drops the connection)
+    if(!p.connection||p.session.phase!=drnet::Phase::Ready)return;
     sockets->SendMessageToConnection(p.connection,data,uint32_t(n),reliable?k_nSteamNetworkingSend_ReliableNoNagle:k_nSteamNetworkingSend_UnreliableNoNagle,nullptr);
 }
 static void send_to_guests(const uint8_t *data,size_t n,int except=-1,bool reliable=true){for(int i=0;i<3;i++)if(i!=except&&peers[i].connection)send_raw(peers[i],data,n,reliable);}
@@ -123,7 +126,7 @@ static void receive(int from,const uint8_t *b,size_t n){
     case Go:{
         if(hosting||n!=8)return;
         players=b[3];for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
-        start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;
+        start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;start_delay=b[6]>=1&&b[6]<=MaxDelay?b[6]:Delay;
         char t[120];snprintf(t,sizeof(t),"lockstep net: GO from the host (%s): %d players, I'm player %d",start_new?"new run":"saved run",players,me+1);log_line(t);
         if(start_new){armed_start=true;break;}
         for(int file=0;file<2;file++){
@@ -162,19 +165,22 @@ static void pump(){
 static double waited_ms;static unsigned hitches; // hitches: frames that waited over 10 ms for input (felt as a stutter)
 // host: ping each guest every 250 ms; once a second set the delay from the slowest path a pad takes (guest -> host ->
 // guest: half of two round trips; guest -> host: half of one), plus a frame for jitter, one step at a time
+static int fixed_delay(){static const int fixed=getenv("DRTC_LS_DELAY")?atoi(getenv("DRTC_LS_DELAY")):0;return fixed;}
+static uint32_t want_delay(int n){ // the delay the measured round trips ask for, with n players
+    if(fixed_delay()>0)return uint32_t(std::clamp(fixed_delay(),1,int(MaxDelay)));
+    double a=0,b=0;for(int k=1;k<n&&k<4;k++){double r=rtt[k];if(r>a){b=a;a=r;}else if(r>b)b=r;}
+    double one_way=n>2?(a+b)*.5:a*.5;
+    return std::clamp<uint32_t>(uint32_t(std::ceil(one_way/16.667))+1,2,MaxDelay);
+}
+static void ping_guests(){uint8_t m[11]={'L','S',Ping};double t=now_ms();memcpy(m+3,&t,8);send_to_guests(m,11,-1,false);}
 static void tune_delay(uint32_t f){
-    if(f%15==0){uint8_t m[11]={'L','S',Ping};double t=now_ms();memcpy(m+3,&t,8);send_to_guests(m,11,-1,false);}
+    if(f%15==0)ping_guests();
     if(f%60||f<120)return;
-    static const int fixed=getenv("DRTC_LS_DELAY")?atoi(getenv("DRTC_LS_DELAY")):0;
-    uint32_t want=Delay;
-    if(fixed>0)want=uint32_t(std::min<int>(fixed,MaxDelay));
-    else{
-        double a=0,b=0;for(int k=1;k<players;k++){double r=rtt[k];if(r>a){b=a;a=r;}else if(r>b)b=r;}
-        double one_way=players>2?(a+b)*.5:a*.5;
-        want=uint32_t(std::ceil(one_way/16.667))+1;want=std::clamp<uint32_t>(want,2,MaxDelay);
-        // up at once (one step a second), down only after 5 s of wanting less (no flapping between two values)
+    uint32_t want=want_delay(players);
+    if(fixed_delay()<=0){
+        // up at once (straight to what's needed), down only after 5 s of wanting less (no flapping between two values)
         static int lower;
-        if(want>delay){want=delay+1;lower=0;}
+        if(want>delay){lower=0;}
         else if(want<delay){if(++lower<5)return;lower=0;want=delay-1;}
         else{lower=0;return;}
     }
@@ -241,8 +247,8 @@ static void frame_end(uint32_t f){
     }
 }
 static void begin(){ // at the sync, every copy
-    active=true;delay=Delay;sent_to=Delay+1;applied=0;
-    for(uint32_t f=1;f<=Delay+1;f++)for(int k=0;k<players;k++)store(f,k,lockstep::Pad{});
+    active=true;delay=start_delay>=1&&start_delay<=MaxDelay?start_delay:Delay;sent_to=delay+1;applied=0;
+    for(uint32_t f=1;f<=delay+1;f++)for(int k=0;k<players;k++)store(f,k,lockstep::Pad{});
     use_bot=getenv("DRTC_LS_BOT")!=nullptr;
     bot.rng=0x9E3779B97F4A7C15ull*uint64_t(me+3)|1;
     char t[120];snprintf(t,sizeof(t),"lockstep net: started: player %d of %d%s",me+1,players,use_bot?" (bot)":"");log_line(t);
@@ -261,7 +267,7 @@ static bool host_start(const char *folder,int slot){
             memcpy(m+4,&off,4);memcpy(m+8,&save_len[file],4);memcpy(m+12,save_buf[file]+off,len);send_to_guests(m,12+len);
         }
     }
-    uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,0,0};send_to_guests(go,8);
+    start_delay=Delay;uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),0};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent the run (%u+%u bytes) and GO to %d guests",save_len[0],save_len[1],connected);log_line(t);
     armed_start=true;start_new=false;return true;
 }
@@ -271,8 +277,9 @@ static bool host_start(const char *folder,int slot){
 static void host_start_new(){
     int connected=0;for(int i=0;i<3;i++)if(peers[i].connection&&seats[i+1].id)connected++;
     players=1+connected;me=0;load_slot=SharedSlot;
-    uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),0,0};send_to_guests(go,8);
-    char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests",connected);log_line(t);
+    start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
+    uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),0};send_to_guests(go,8);
+    char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
     armed_start=true;start_new=true;
 }
 }
@@ -347,6 +354,7 @@ static void lobby_tick(){
         count_left=count_from?uint8_t(5-std::min<uint64_t>(5,(now-count_from)/1000)):0;
         if(count_from&&now-count_from>=5000){count_from=0;ready_mask=0;count_left=0;ls_lobby_go();return;}
         host_choosing=!at_title();
+        {static uint64_t pinged;if(now-pinged>=250){pinged=now;ping_guests();}}
         {static uint64_t checked;if(host_choosing&&now-checked>=100){checked=now;ensure_lobby_wrap();}}
         { // TEST ONLY: DRTC_LS_TEST_CONFIRM=ms on the mode screen, then pick DRTC_LS_TEST_PICK (a mode word) and press start
             static const char *tc=getenv("DRTC_LS_TEST_CONFIRM");static uint64_t since;static bool done;
@@ -361,10 +369,11 @@ static void lobby_tick(){
             sent_mask=ready_mask;sent_left=count_left;sent_mode=mode;sent_choosing=host_choosing;sent_at=now;
             uint8_t m[7]={'L','S',LobbyState,ready_mask,count_left,uint8_t(mode<0?0xff:mode),uint8_t(host_choosing)};send_to_guests(m,7);
         }
-    }else{ // TEST ONLY: DRTC_LS_TEST_READY=ms: press READY UP that long after joining
-        static const char *t=getenv("DRTC_LS_TEST_READY");static uint64_t since;static bool done;
-        if(t&&!done&&peers[0].connection&&peers[0].session.phase==drnet::Phase::Ready&&my_seat()>0){
-            if(!since)since=now;if(now-since>=strtoull(t,nullptr,10)){done=true;toggle_ready();}
+    }else{ // TEST ONLY: DRTC_LS_TEST_READY=ms[,ms...]: press READY UP that long after joining (each time toggles it)
+        static const char *t=getenv("DRTC_LS_TEST_READY");static uint64_t since;
+        if(t&&*t&&peers[0].connection&&peers[0].session.phase==drnet::Phase::Ready&&my_seat()>0){
+            if(!since)since=now;
+            if(now-since>=strtoull(t,nullptr,10)){toggle_ready();t=strchr(t,',');t=t?t+1:nullptr;}
         }
     }
 }

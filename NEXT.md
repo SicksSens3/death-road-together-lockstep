@@ -150,6 +150,13 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   compare words themselves (dr-ls-same: v= into 1/0). Test only: DRTC_LS_TEST_MODE=word (START skips the screen),
   DRTC_LS_TEST_CONFIRM=ms + DRTC_LS_TEST_PICK=word (press the screen's Start). Test: 2 players, Deadlier picked on
   the screen, both copies start Deadlier (index read back 6), 70/70 checks.
+- **Runs start at the right input delay.** The host pings the guests in the lobby too (every 250 ms) and GO carries
+  the delay the round trips ask for; every copy starts with it (the saved-run start uses 3). Increases now go straight
+  to what's needed (they were one frame a second: ~8 s of stutter at the start of a laggy run). Lockstep messages only
+  go to peers past the handshake (send_raw): an LS message before that is invalid on the main mod's decoder and
+  dropped a joining guest. Tests, 3 players, 60 ms lag + 20 ms jitter + 5% loss: started at delay 12, 2-5 hitches in
+  the first 10 s (was ~200), 160/160 checks; with a guest un-readying mid-countdown (stopped, restarted) and Short Trip
+  picked on the setup screen: 176/176 checks, every copy in Short Trip.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
