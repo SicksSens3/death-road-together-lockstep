@@ -71,3 +71,43 @@ static int pad(lockstep::Pad &mine,uint32_t f){
 }
 }
 static int ls_menu_pad(lockstep::Pad &mine,uint32_t f){return lsmenu::pad(mine,f);}
+// Player rings (lockstep, drawing only): a faint ring in the player's vote colour (gold, magenta, cyan, green) at the
+// feet of each player's survivor, so everyone can tell who is who while walking. Drawn just before the room's things
+// (a patched call in _base_render), with the same placement the game uses for each thing (_turtle_trans from the
+// thing's position minus the camera), so the rings sit under the survivors.
+namespace lsrings {
+static void draw(){
+    if(!lsnet::active||lsnet::over||lsnet::players<2)return;
+    eventvote::load_paint();const int solid=eventvote::particles+63;
+    uint8_t base[96];memcpy(base,(void*)0x4d10c0,sizeof(base));
+    const double sx=*(double*)0x4d10d8,sy=*(double*)0x4d10e0;
+    const float cx=*(float*)0xa10340,cy=*(float*)0xa10344;const uint8_t room=*(uint8_t*)0x9d6294;
+    for(int k=0;k<lsnet::players&&k<4;k++){
+        if(lsnet::left_at[k])continue;
+        auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*k);if(!t||t[4]!=room)continue;
+        float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);
+        const float *c=eventvote::paint::inks[k];
+        // a pixel ellipse 20 x 8 game pixels around the feet
+        for(int i=0;i<40;i++){
+            float a=float(i)*6.2831853f/40.f,ox=std::round(std::cos(a)*10.f),oy=std::round(std::sin(a)*4.f);
+            memcpy((void*)0x4d10c0,base,sizeof(base));
+            FN(0x409f10,void,double,double)(double(x-cx+ox),double(-(y-cy+oy)));
+            FN(0x409c60,void,double)(0.);FN(0x409d00,void,double)(sx/16.);FN(0x409d10,void,double)(sy/16.);
+            FN(0x409d20,void,float,float,float,float)(c[0],c[1],c[2],.55f);
+            mission::draw_sprite(solid,0);
+        }
+    }
+    memcpy((void*)0x4d10c0,base,sizeof(base));
+}
+static void __cdecl draw_things(){draw();FN(0x44b030,void,void)();}
+static void install(){ // _base_render's call of _game_draw_things
+    static bool done;if(done)return;done=true;
+    uint8_t *site=(uint8_t*)uintptr_t(0x44be9b);int32_t rel;memcpy(&rel,site+1,4);
+    if(site[0]!=0xE8||0x44be9b+5+rel!=0x44b030){log_line("lockstep rings: draw call not found");return;}
+    DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return;
+    rel=int32_t(uint32_t(uintptr_t(&draw_things))-(0x44be9b+5));memcpy(site+1,&rel,4);
+    VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    log_line("lockstep rings: in");
+}
+}
+static void ls_rings_install(){lsrings::install();}

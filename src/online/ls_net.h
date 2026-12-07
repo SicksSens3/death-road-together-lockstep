@@ -240,4 +240,27 @@ static void ls_net_tick(){
 }
 static bool ls_net_loading(){return lsnet::loading;}
 static void ls_net_frame_hook(uint32_t f){lsnet::frame_hook(f);ls_net_mode=true;ls_experiment_frame(f);} // (+ the test logs and tools)
-static void ls_net_begin(){lsnet::loading=false;lsnet::begin();}
+static void ls_rings_install(); // ls_menu.h
+static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install();}
+// Each player's own camera (drawing only). The game's camera (_camera 0xa10340) is part of the simulation (which
+// zombies are on screen, spawns, room links), so it stays the shared one; while the room is drawn it is swapped for
+// this player's own camera, which follows their survivor, and put back right after. Every human is always in the same
+// room, so only the position inside it differs.
+namespace lsview {
+static float x,y;static bool have;static float saved[9];static bool swapped;
+static uint8_t *mine(){
+    if(!lsnet::active||lsnet::over||lsnet::me<0||lsnet::me>3)return nullptr;
+    auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*lsnet::me);
+    return t&&t[4]==*(uint8_t*)0x9d6294?t:nullptr;
+}
+static void begin(){
+    swapped=false;auto t=mine();if(!t){have=false;return;}
+    float tx,ty;memcpy(&tx,t+0x2c,4);memcpy(&ty,t+0x30,4);
+    if(!have||std::fabs(tx-x)>400||std::fabs(ty-y)>400){x=tx;y=ty;have=true;} // a new room or a respawn: no slide
+    else{x+=(tx-x)*.18f;y+=(ty-y)*.18f;}
+    memcpy(saved,(void*)0xa10340,sizeof(saved));
+
+    memcpy((void*)0xa10340,&x,4);memcpy((void*)0xa10344,&y,4);swapped=true;
+}
+static void end(){if(swapped)memcpy((void*)0xa10340,saved,sizeof(saved));swapped=false;}
+}

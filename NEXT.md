@@ -111,6 +111,15 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   counter), so it split from frame 60 even after going back to the title. Results: 2 players 80/80 checks, 3
   players 180/180 checks, each player on their own lobby character (Margaret, Britta...), same rooms on screen.
   Not yet: the host's game mode and car choice (default mode for now), resuming a shared run from slot 7.
+- **Own camera and player rings: WORKING.** Each player's screen follows their own survivor: while the room screen
+  (0x4d1400) draws, _camera (0xa10340) is swapped for this player's eased camera on their survivor and put back
+  after (lsview in ls_net.h); the shared camera stays in the simulation (zombie updates, on-screen checks, spawns
+  and room links read it). Every human is always in the same room. A dead or missing survivor: the shared camera.
+  Rings (lsrings in ls_menu.h): a faint pixel ellipse in each player's vote colour (gold, magenta, cyan, green) at
+  their survivor's feet, drawn just before the room's things (patched call at 0x44be9b in _base_render), so they sit
+  under the survivors; in the dark they still show where a friend is. Tests, all from the real START: 2 players own
+  cameras 70/70 checks; 4 players votes (voters f, 2-2 tie by the same d20 on all four, 3-1 majority, each tag in its
+  player's colour) 450/450 checks; 4 players rings 270/270 checks.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
