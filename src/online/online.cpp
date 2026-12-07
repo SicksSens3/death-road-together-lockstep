@@ -1,6 +1,7 @@
 /* Steam lobby and host-authoritative co-op for the isolated online runtime. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <tlhelp32.h>
 #include <GL/gl.h>
 #include <bcrypt.h>
 #include <stdio.h>
@@ -243,7 +244,71 @@ static void log_line(const char *text){
 // Lockstep experiment (tests only, DRTC_LS_EXPERIMENT=ms, DRTC_LS_FIXTURE=folder with 0.save/0.slot): at that
 // time after the first tick, copy the run save into the profile, start the virtual clock with a fixed RNG, and
 // load it; then log the state hash every 60 frames. Two copies with different title histories must log the same.
+extern "C" void dr_mouse_lockstep(void);
 static lockstep::Bot ls_bot;
+// TEST ONLY (DRTC_LS_RNGTRACE=a-b, frames since the sync): a hardware write watch on the game's RNG state, on every
+// thread, logging which code advanced it (the RNG function and the first return addresses on the stack) to
+// rngtrace.txt. Two copies' traces show which caller ran a different number of times.
+struct RngHit{uint32_t frame,tid,eip,c[3];};
+static RngHit ls_rng_hits[1<<16];static volatile LONG ls_rng_count;static unsigned ls_rng_from=1,ls_rng_to=0;static uint32_t ls_break;
+static LONG CALLBACK ls_rng_veh(EXCEPTION_POINTERS *e){
+    if(e->ExceptionRecord->ExceptionCode!=EXCEPTION_SINGLE_STEP)return EXCEPTION_CONTINUE_SEARCH;
+    if(e->ContextRecord->Dr6&2){ // DR1: an execute breakpoint (DRTC_LS_BREAK=address): log who called it
+        e->ContextRecord->Dr6=0;e->ContextRecord->EFlags|=0x10000; // resume flag: run the instruction this time
+        auto sp=(const uint32_t*)uintptr_t(e->ContextRecord->Esp);char line[200];int n=snprintf(line,sizeof(line),"lockstep: brk f %u eax %x:",lockstep::clock_state.frame,e->ContextRecord->Eax);
+        for(int k=0,c=0;k<200&&c<8&&n<190;k++){uint32_t v=sp[k];if(v>0x401005&&v<0x4d0000&&*(const uint8_t*)uintptr_t(v-5)==0xE8){n+=snprintf(line+n,sizeof(line)-n," %x",v);c++;}}
+        log_line(line);return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if(!(e->ContextRecord->Dr6&1))return EXCEPTION_CONTINUE_SEARCH;
+    e->ContextRecord->Dr6=0;
+    uint32_t f=lockstep::clock_state.frame;
+    if(lockstep::clock_state.active&&!lockstep::in_render&&f>=ls_rng_from&&f<=ls_rng_to){
+        LONG i=InterlockedIncrement(&ls_rng_count)-1;
+        if(i<LONG(sizeof(ls_rng_hits)/sizeof(*ls_rng_hits))){
+            RngHit &h=ls_rng_hits[i];h={f,GetCurrentThreadId(),uint32_t(e->ContextRecord->Eip),{0,0,0}};
+            auto sp=(const uint32_t*)uintptr_t(e->ContextRecord->Esp);int n=0;
+            for(int k=0;k<96&&n<3;k++){uint32_t v=sp[k];if(v>0x401005&&v<0x4d0000&&*(const uint8_t*)uintptr_t(v-5)==0xE8)h.c[n++]=v;}
+        }
+    }
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static DWORD WINAPI ls_rng_arm_thread(void *){
+    DWORD me=GetCurrentThreadId(),pid=GetCurrentProcessId();int armed=0;
+    HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);THREADENTRY32 te{sizeof(te)};
+    for(BOOL ok=Thread32First(snap,&te);ok;ok=Thread32Next(snap,&te)){
+        if(te.th32OwnerProcessID!=pid||te.th32ThreadID==me)continue;
+        HANDLE t=OpenThread(THREAD_ALL_ACCESS,FALSE,te.th32ThreadID);if(!t)continue;
+        SuspendThread(t);CONTEXT c{};c.ContextFlags=CONTEXT_DEBUG_REGISTERS;
+        if(GetThreadContext(t,&c)){
+            if(ls_rng_to){c.Dr0=lockstep::RngState;c.Dr7=(c.Dr7&~0xF0003u)|1u|(1u<<16)|(3u<<18);} // DR0: write, 4 bytes
+            if(ls_break){c.Dr1=ls_break;c.Dr7=(c.Dr7&~0xF0000Cu)|4u;}                          // DR1: execute
+            if(SetThreadContext(t,&c))armed++;}
+        ResumeThread(t);CloseHandle(t);
+    }
+    CloseHandle(snap);
+    char line[96];snprintf(line,sizeof(line),"lockstep: rng trace armed on %d threads, frames %u-%u",armed,ls_rng_from,ls_rng_to);log_line(line);
+    return 0;
+}
+static void ls_event_trace(const uint8_t *ev,bool ours){
+    static unsigned from=1,to=0;static bool read;
+    if(!read){read=true;if(const char *w=getenv("DRTC_LS_EVTRACE"))sscanf(w,"%u-%u",&from,&to);}
+    uint32_t f=lockstep::clock_state.frame;if(f<from||f>to)return;
+    uint32_t w[6];memcpy(w,ev,sizeof(w));
+    char line[160];snprintf(line,sizeof(line),"lockstep: ev f %u %s %x %x %x %x %x %x",f,ours?"ours":"real",w[0],w[2],w[3],w[4],w[5],*(const uint32_t*)(ev+24));log_line(line);
+}
+static void ls_rng_trace_start(){
+    const char *w=getenv("DRTC_LS_RNGTRACE");if(w)sscanf(w,"%u-%u",&ls_rng_from,&ls_rng_to);
+    if(const char *b=getenv("DRTC_LS_BREAK"))ls_break=uint32_t(strtoul(b,nullptr,16));
+    if(!ls_rng_to&&!ls_break)return;
+    AddVectoredExceptionHandler(1,ls_rng_veh);
+    HANDLE t=CreateThread(nullptr,0,ls_rng_arm_thread,nullptr,0,nullptr);if(t){WaitForSingleObject(t,INFINITE);CloseHandle(t);}
+}
+static void ls_rng_trace_flush(){
+    char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\rngtrace.txt",save_dir);FILE *f=fopen(path,"w");if(!f)return;
+    LONG n=ls_rng_count;if(n>LONG(sizeof(ls_rng_hits)/sizeof(*ls_rng_hits)))n=sizeof(ls_rng_hits)/sizeof(*ls_rng_hits);
+    for(LONG i=0;i<n;i++){auto &h=ls_rng_hits[i];fprintf(f,"%u %s%x %x %x %x\n",h.frame,h.tid==lockstep::clock_state.main_thread?"":"T! ",h.eip,h.c[0],h.c[1],h.c[2]);}
+    fclose(f);
+}
 static void ls_experiment_frame(uint32_t frame){
     // the next frame's pads: a seeded bot on pad 0 (the same on every copy), the others neutral
     lockstep::set_pad(0,ls_bot.step(),lockstep::virtual_ms());
@@ -251,12 +316,21 @@ static void ls_experiment_frame(uint32_t frame){
     if(!read){read=true;if(const char *w=getenv("DRTC_LS_FRAMES"))sscanf(w,"%u-%u",&from,&to);}
     if(frame>=from&&frame<=to){ // frame by frame (DRTC_LS_FRAMES=a-b, default 0-240): where two copies first differ
         int st=((int(__cdecl*)())(uintptr_t)0x4069e0)();
-        char line[200];snprintf(line,sizeof(line),"lockstep: f %u rng %08x state %x cursor %d pick %d pad0 %d,%d %x",frame,*(volatile uint32_t*)lockstep::RngState,st,
+        uint32_t hr;unsigned hl;uint64_t hh=lockstep::state_hash(&hr,&hl);
+        char line[240];snprintf(line,sizeof(line),"lockstep: f %u h %016llx n %u rng %08x grng %08x mt %u st %x/%d cursor %d pick %d pad0 %d,%d %x",frame,(unsigned long long)hh,hl,*(volatile uint32_t*)lockstep::RngState,*(volatile uint32_t*)0x9d6284,*(volatile uint32_t*)0x530320,st,*(volatile int*)0x530320-*(volatile int*)0x86ca74,
             *(volatile int*)0x962a3c,*(volatile int*)0x962a44,lockstep::pads[0].axes[0],lockstep::pads[0].axes[1],lockstep::pads[0].buttons);log_line(line);
     }
     if(frame==600)for(unsigned id=0;id<6;id++){
         auto t=(const uint8_t*)(lockstep::Things+id*lockstep::ThingSize);char line[200];
         snprintf(line,sizeof(line),"lockstep: thing %u: %02x %02x %02x %02x %02x %02x %02x %02x pos %.1f,%.1f",id,t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7],*(const float*)(t+0x2c),*(const float*)(t+0x30));log_line(line);
+    }
+    if(ls_rng_to&&frame==ls_rng_to+1)ls_rng_trace_flush();
+    // TEST ONLY (DRTC_LS_DUMP=f1,f2,...): the game's globals (.data and .bss) at those frames, to diff two copies
+    static unsigned dump_at[8];static int dumps=-1;
+    if(dumps<0){dumps=0;if(const char *w=getenv("DRTC_LS_DUMP"))for(const char *p=w;*p&&dumps<8;){dump_at[dumps++]=unsigned(strtoul(p,(char**)&p,10));if(*p==',')p++;else break;}}
+    for(int i=0;i<dumps;i++)if(dump_at[i]==frame){
+        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\dump_%u.bin",save_dir,frame);
+        if(FILE *f=fopen(path,"wb")){fwrite((const void*)uintptr_t(0x4d1000),1,0x638,f);fwrite((const void*)uintptr_t(0x50c000),1,0x53525c,f);fclose(f);}
     }
     if(frame%60)return;
     uint32_t rng;unsigned live;uint64_t h=lockstep::state_hash(&rng,&live);
@@ -271,9 +345,13 @@ static void ls_sync_native(void *){
     ls_sync_armed=false;
     ls_bot.rng=0x9E3779B97F4A7C15ull*7|1;
     lockstep::frame_end_hook=ls_experiment_frame;
-    lockstep::start_clock(lockstep::real_get_ticks(),1700000000,12345); // (continues this copy's time: a jump either way stalls the frame limiter)
+    lockstep::start_clock(1700000000,12345,0x5eed); // (the host's values, once they come over the network)
+    dr_mouse_lockstep();
+    ls_rng_trace_start();
+    lockstep::event_trace=ls_event_trace;
     log_line("lockstep: sync: clock started in the load handler");
 }
+static bool ls_init_pin(){return ls_sync_armed;}
 static void ls_bind_sync(){
     if(!ls_sync_armed)return;
     void *vm=(void*)0xa3fb20;
@@ -304,7 +382,7 @@ static void ls_experiment_tick(){
         char from[MAX_PATH],to[MAX_PATH];snprintf(from,sizeof(from),"%s\\%s",fixture?fixture:".",name);snprintf(to,sizeof(to),"%s\\%s",save_dir,name);
         if(!CopyFileA(from,to,FALSE)){char t[600];snprintf(t,sizeof(t),"lockstep: couldn't copy %s",from);log_line(t);}
     }
-    ls_sync_armed=true;ls_bind_sync();
+    ls_sync_armed=true;lockstep::init_pin=ls_init_pin;ls_bind_sync();
     log_line("lockstep: experiment: loading the run (the clock starts inside the load handler)");
     ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)("0 saveslot! cyoa{ continue-the-saved-game-here }");
 }
@@ -855,6 +933,7 @@ extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
     if(!started||GetCurrentThreadId()!=main_thread)return;
     finish_vm_binding();
     if(game_mode)ls_experiment_tick();
+    if(lockstep::clock_state.active&&getenv("DRTC_LS_BARE"))return; // TEST ONLY: no main-mod work while lockstep runs
     enforce_console_preference();
     uint64_t now=GetTickCount64();
     if(available){
@@ -1020,6 +1099,7 @@ static void ui_lobby(void *vm){FN(0x424b80,void,void*,const char*)(vm,lobby_id?"
 static void ui_pack(void *vm){char text[96];snprintf(text,sizeof(text),"Mod pack ID: %s",dr_content_fingerprint_hex[0]?dr_content_fingerprint_hex:"UNVERIFIED");FN(0x424b80,void,void*,const char*)(vm,text);}
 extern "C" {
 int dr_install_mouse(const char*,const char*);
+void dr_mouse_lockstep(void);
 int dr_mouse_enabled();
 int dr_mouse_settings();
 void dr_mouse_event(const uint8_t*,int,int);

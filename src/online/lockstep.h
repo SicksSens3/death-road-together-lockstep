@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <initializer_list>
 namespace lockstep {
 
 // The slot in prog.exe's import table for dll!name (case-insensitive DLL name), or null.
@@ -70,20 +71,27 @@ inline int32_t (__cdecl *real_clock)();
 inline void (*frame_end_hook)(uint32_t frame);
 inline void local_frame(); // set by online.cpp: the lockstep tick (inputs, checks)
 
-inline uint32_t virtual_ms(){return clock_state.base_ms+uint32_t(uint64_t(clock_state.frame)*1000/60);}
+// The game's main loop (_mad_run 0x404eb0) turns GetTicks into logic ticks (ms * logic_rate / 1000, rate 60) and runs
+// one update (_state_update) per elapsed tick, then renders once. So in lockstep the time it sees depends on the frame
+// only: base + ceil(frame * 1000 / 60). No poll counting: drawing code polls a different number of times on each
+// copy (text animations...), and any poll that moved time would change how many updates a frame runs.
+inline uint32_t virtual_ms(){return clock_state.base_ms+uint32_t((uint64_t(clock_state.frame)*1000+59)/60);}
+// While the script VM is (re)built for a lockstep load, the clock reads one fixed time on every copy (see
+// script_init_pinned).
+constexpr uint32_t HoldMs=100000000;
+inline volatile bool init_hold;
 inline uint32_t __cdecl hook_get_ticks(){
-    auto &c=clock_state;
-    if(!c.active)return real_get_ticks();
-    if(GetCurrentThreadId()!=c.main_thread)return virtual_ms(); // (audio threads: no count)
-    uint32_t extra=c.calls<1000?c.calls:1000;c.calls++; // (a limiter that waits past +16 ms must still get there: the poll count is the game's own, so still deterministic)
-    return virtual_ms()+extra;
+    if(init_hold)return HoldMs;
+    if(!clock_state.active)return real_get_ticks();
+    return virtual_ms();
 }
 inline int32_t __cdecl hook_time(int32_t *out){
+    if(init_hold){if(out)*out=1700000000;return 1700000000;}
     if(!clock_state.active)return real_time(out);
     if(out)*out=clock_state.start_time;
     return clock_state.start_time;
 }
-inline int32_t __cdecl hook_clock(){return clock_state.active?int32_t(virtual_ms()):real_clock();}
+inline int32_t __cdecl hook_clock(){return init_hold?int32_t(HoldMs):clock_state.active?int32_t(virtual_ms()):real_clock();}
 
 // A hash of what the simulation holds (the oracle for "still identical"): the RNG word and, for each live thing,
 // its id, type, room, position and hitpoints. (Not pointers: they differ between copies.)
@@ -103,11 +111,14 @@ inline uint64_t state_hash(uint32_t *rng,unsigned *live){
 }
 
 inline void *game_window;
+// Set from the sync until the next frame end: the rest of the game's current update batch is skipped (its length
+// came from this copy's real clock, before the sync). See install_batch_skip.
+inline volatile uint8_t skip_batch;
 inline void __cdecl hook_swap_window(void *window){
     game_window=window;
     auto &c=clock_state;
     if(c.active){
-        c.frame++;c.calls=0;
+        c.frame++;c.calls=0;skip_batch=0;
         if(frame_end_hook)frame_end_hook(c.frame);
         // pace to 60 a second from the start
         LARGE_INTEGER now;QueryPerformanceCounter(&now);
@@ -212,7 +223,16 @@ inline bool hidden_in_lockstep(const uint8_t *e){
     if(type==0x200){uint8_t what=e[12];return what==2||(what>=7&&what<=13);}
     return false;
 }
+// TEST ONLY: called with each event the game gets while lockstep runs (null: off)
+inline void (*event_trace)(const uint8_t *ev,bool ours);
+inline int poll_event_inner(uint8_t *ev);
 inline int __cdecl hook_poll_event(uint8_t *ev){
+    bool ours=q_head!=q_tail;
+    int got=poll_event_inner(ev);
+    if(got&&ev&&event_trace&&clock_state.active)event_trace(ev,ours);
+    return got;
+}
+inline int poll_event_inner(uint8_t *ev){
     if(!announced){
         announced=true;
         for(int k=0;k<Fakes;k++){Event e=event(0x653,real_get_ticks());int32_t index=k;memcpy(e.b+8,&index,4);push(e);}
@@ -224,7 +244,7 @@ inline int __cdecl hook_poll_event(uint8_t *ev){
         uint32_t type;memcpy(&type,ev,4);
         if(type>=0x600&&type<0x700){if(type==0x605||type==0x606||type==0x653||type==0x654)local_scan=true;continue;} // real controllers: ours to read
         if(type==0x300||type==0x301){uint32_t scan;memcpy(&scan,ev+16,4);if(scan<512)keys[scan]=type==0x300;}
-        if(clock_state.active&&hidden_in_lockstep(ev)){if(ui_key)ui_key(ev);continue;}
+        if(clock_state.active&&hidden_in_lockstep(ev)){if(ui_key&&(type==0x300||type==0x301))ui_key(ev);continue;} // (keys only: the mouse feeds aim)
         return got;
     }
 }
@@ -287,9 +307,37 @@ struct Bot {
 };
 
 // Start the virtual clock now (on the game's thread), at the same point of the game on every copy.
-inline void start_clock(uint32_t base_ms,int32_t start_time,uint32_t rng){
+// The clock every copy starts from: the same on all of them (game code compares and stores tick values, so a
+// per-copy base would put each copy's timers on its own numbers). 100,000,000 ms = 6,000,000 logic ticks: past
+// any real session, and still exact as a float.
+constexpr uint32_t BaseMs=HoldMs;
+// the game's thread, for the RNG stubs (install_thread_rng)
+inline volatile uint32_t rng_main_thread,rng_other_state=0x13579BDF;
+inline void start_clock(int32_t start_time,uint32_t rng,uint32_t game_seed){
     auto &c=clock_state;
-    c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();
+    // the game runs floor(ms*60/1000) - _logic_ticks updates per loop: with the base on the 50 ms grid (3 logic
+    // ticks) and _logic_ticks set to match, every copy runs the same updates at the same frames
+    const uint32_t base_ms=BaseMs,logic=base_ms/50*3;
+    *(volatile uint32_t*)0x530360=logic; // _logic_ticks
+    *(volatile uint32_t*)0x530364=logic; // _time_ticks
+    // when the current main state began, in update counts (0x530320, reset just below): set before the sync, a few
+    // updates apart on each copy (how long the "continue" took to reach the load), and timed state changes (event
+    // popups) count from it
+    *(volatile uint32_t*)0x86ca74=0; // _main_state_timestamp
+    // "seconds since the game started" (_mad_seconds, the script word mad-seconds) is the clock minus a start time
+    // read at boot: pinned so it reads the same on every copy (a minute in at the sync)
+    *(volatile double*)0x530358=double(base_ms)/1000.0-60.0; // _start_seconds
+    *(volatile double*)0x530348=0.0;                         // _demo_seconds
+    // the run's own RNG (_game_rnd...): drawn from the main RNG at _game_init, before the sync, and the load
+    // doesn't restore it
+    *(volatile uint32_t*)0x9d6280=game_seed;
+    *(volatile uint32_t*)0x9d6284=game_seed;
+    skip_batch=1;
+    // the game's update counters run from boot and the load doesn't reset them; game code keys off them (e.g. the
+    // road's exhaust particles every 4th update: [0x530320]&3), so each copy would be on its own phase
+    *(volatile uint32_t*)0x530320=0;
+    *(volatile uint8_t*)0x9526e9=0;
+    c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();rng_main_thread=c.main_thread;
     QueryPerformanceFrequency(&c.freq);QueryPerformanceCounter(&c.t0);
     *(volatile uint32_t*)RngState=rng;
     c.active=true;
@@ -299,6 +347,111 @@ inline void start_clock(uint32_t base_ms,int32_t start_time,uint32_t rng){
     Event e=event(0x200,virtual_ms());uint32_t id=game_window&&window_id?window_id(game_window):1;memcpy(e.b+8,&id,4);e.b[12]=12;push(e);
 }
 
+// _mad_run's update loop top (0x404f70: mov eax,[0x530320], 5 bytes) jumps to a stub that, while skip_batch is
+// set, goes straight to the loop's `sub ebx,1; jne` (0x404fbb): no events, update, or counters for the rest of the
+// batch the sync happened in.
+inline bool install_batch_skip(){
+    uint8_t *site=(uint8_t*)0x404f70;
+    static const uint8_t want[5]={0xA1,0x20,0x03,0x53,0x00};
+    if(memcmp(site,want,5))return false;
+    uint8_t *stub=(uint8_t*)VirtualAlloc(nullptr,64,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);
+    if(!stub)return false;
+    auto rel=[](uint8_t *at,uint32_t to){int32_t r=int32_t(to-uint32_t(uintptr_t(at)+5));memcpy(at+1,&r,4);};
+    uint8_t *q=stub;
+    q[0]=0x80;q[1]=0x3D;uint32_t flag=uint32_t(uintptr_t(&skip_batch));memcpy(q+2,&flag,4);q[6]=0;q+=7; // cmp byte [skip_batch],0
+    q[0]=0x75;q[1]=10;q+=2;                                  // jne skip
+    memcpy(q,want,5);q+=5;                                   // mov eax,[0x530320]
+    q[0]=0xE9;rel(q,0x404f75);q+=5;                          // jmp back
+    q[0]=0xE9;rel(q,0x404fbb);q+=5;                          // skip: jmp to the loop's count-down
+    DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
+    site[0]=0xE9;rel(site,uint32_t(uintptr_t(stub)));
+    VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    return true;
+}
+
+// Drawing uses the game's RNG too (e.g. the event choice buttons' wobble, drawn from _state_render), and what a
+// draw does can differ per copy, so the game RNG would drift between copies. Both _state_render calls in _mad_run
+// (0x4050d8, 0x4050f3) go through render_with_own_rng: the draw gets its own RNG state, the game's is put back.
+inline uint32_t render_rng=0x2545F491;inline volatile bool in_render;
+inline void __cdecl render_with_own_rng(){
+    auto game=*(volatile uint32_t*)RngState;
+    if(clock_state.active)*(volatile uint32_t*)RngState=render_rng;
+    in_render=true;((void(__cdecl*)())uintptr_t(0x406a60))();in_render=false; // _state_render
+    if(clock_state.active){render_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
+}
+inline bool install_render_rng(){
+    for(uint32_t at:{0x4050d8u,0x4050f3u}){
+        uint8_t *site=(uint8_t*)uintptr_t(at);int32_t rel;memcpy(&rel,site+1,4);
+        if(site[0]!=0xE8||at+5+rel!=0x406a60)return false;
+    }
+    for(uint32_t at:{0x4050d8u,0x4050f3u}){
+        uint8_t *site=(uint8_t*)uintptr_t(at);DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
+        int32_t rel=int32_t(uint32_t(uintptr_t(&render_with_own_rng))-(at+5));memcpy(site+1,&rel,4);
+        VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    }
+    return true;
+}
+
+// Continuing a run rebuilds the script VM (_script_init) a few frames before the load handler (the sync), and the
+// game's startup scripts read the RNG and the clock: each copy's own values then, so script variables would differ
+// for the whole run. When init_pin says a lockstep load is coming, the rebuild runs on a pinned RNG and a held
+// clock. All five calls of _script_init go through here.
+inline bool (*init_pin)();
+inline int __cdecl script_init_pinned(){
+    bool pin=init_pin&&init_pin();
+    if(pin){*(volatile uint32_t*)RngState=0xC0FFEE;*(volatile double*)0x530358=double(HoldMs)/1000.0-60.0;init_hold=true;} // _start_seconds
+    int r=((int(__cdecl*)())uintptr_t(0x490060))(); // _script_init
+    init_hold=false;
+    return r;
+}
+inline bool install_script_init_pin(){
+    static const uint32_t sites[]={0x479cca,0x47a094,0x47a0b2,0x47cf21,0x4902f9};
+    for(uint32_t at:sites){uint8_t *site=(uint8_t*)uintptr_t(at);int32_t rel;memcpy(&rel,site+1,4);if(site[0]!=0xE8||at+5+rel!=0x490060)return false;}
+    for(uint32_t at:sites){
+        uint8_t *site=(uint8_t*)uintptr_t(at);DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
+        int32_t rel=int32_t(uint32_t(uintptr_t(&script_init_pinned))-(at+5));memcpy(site+1,&rel,4);
+        VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    }
+    return true;
+}
+
+// The sound effects are made on the audio thread, and some draw from the game's RNG (_crunch_effect, ...): at
+// real-time moments, so the game's numbers would shift by a different amount on each copy. Every load and store
+// of the RNG word in the RNG functions goes through a stub: the game's thread uses the game's word, any other
+// thread its own (sound only needs noise).
+inline bool install_thread_rng(){
+    struct Site{uint32_t at;uint8_t kind;}; // kind: 0 imul edx load (10), 1 imul ebp load (10), 2 store eax (5), 3 store edx (6)
+    static const Site sites[]={{0x405be0,0},{0x405c04,2},{0x405c10,0},{0x405c47,2},{0x405cd3,0},{0x405cfb,2},{0x405d70,0},
+        {0x405d94,2},{0x405e10,0},{0x405e3d,2},{0x405f5b,0},{0x405f84,2},{0x405fe4,1},{0x40600d,3}};
+    static const uint8_t want[4][10]={{0x69,0x15,0x60,0x7f,0x56,0x00,0x6d,0x4e,0xc6,0x41},{0x69,0x2d,0x60,0x7f,0x56,0x00,0x6d,0x4e,0xc6,0x41},
+        {0xa3,0x60,0x7f,0x56,0x00},{0x89,0x15,0x60,0x7f,0x56,0x00}};
+    static const int len[4]={10,10,5,6};
+    for(auto &x:sites)if(memcmp((void*)uintptr_t(x.at),want[x.kind],len[x.kind]))return false;
+    uint8_t *buf=(uint8_t*)VirtualAlloc(nullptr,512,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);if(!buf)return false;
+    rng_main_thread=GetCurrentThreadId();
+    const uint32_t mainc=uint32_t(uintptr_t(&rng_main_thread)),other=uint32_t(uintptr_t(&rng_other_state)),word=RngState,K=0x41c64e6d;
+    uint8_t *q=buf;uint8_t *stub[4];
+    auto b=[&](std::initializer_list<uint8_t> l){for(uint8_t v:l)*q++=v;};
+    auto d=[&](uint32_t v){memcpy(q,&v,4);q+=4;};
+    for(int k=0;k<2;k++){ // loads: imul r,[word or other],K ; r = edx (k 0) or ebp (k 1)
+        uint8_t m=k?0x2d:0x15;stub[k]=q;
+        b({0x64,0x8b,m,0x24,0,0,0});b({0x3b,m});d(mainc);b({0x75,11}); // mov r,fs:[24h]; cmp r,[main]; jne other
+        b({0x69,m});d(word);d(K);b({0xc3});                                // imul r,[word],K; ret
+        b({0x69,m});d(other);d(K);b({0xc3});                               // other: imul r,[other],K; ret
+    }
+    stub[2]=q; // store eax, flags kept: pushfd; push edx; mov edx,fs:[24h]; cmp edx,[main]; pop edx; jne other; popfd; mov [word],eax; ret; other: popfd; mov [other],eax; ret
+    b({0x9c,0x52,0x64,0x8b,0x15,0x24,0,0,0,0x3b,0x15});d(mainc);b({0x5a,0x75,7,0x9d,0xa3});d(word);b({0xc3,0x9d,0xa3});d(other);b({0xc3});
+    stub[3]=q; // store edx, flags kept (eax as the scratch)
+    b({0x9c,0x50,0x64,0xa1,0x24,0,0,0,0x3b,0x05});d(mainc);b({0x58,0x75,8,0x9d,0x89,0x15});d(word);b({0xc3,0x9d,0x89,0x15});d(other);b({0xc3});
+    for(auto &x:sites){
+        uint8_t *site=(uint8_t*)uintptr_t(x.at);DWORD old;if(!VirtualProtect(site,len[x.kind],PAGE_EXECUTE_READWRITE,&old))return false;
+        site[0]=0xe8;int32_t rel=int32_t(uint32_t(uintptr_t(stub[x.kind]))-(x.at+5));memcpy(site+1,&rel,4);
+        for(int i=5;i<len[x.kind];i++)site[i]=0x90;
+        VirtualProtect(site,len[x.kind],old,&old);FlushInstructionCache(GetCurrentProcess(),site,len[x.kind]);
+    }
+    return true;
+}
+
 // Once, at dr_online_start (before the game opens controllers): the import hooks. Each passes straight through
 // until lockstep starts.
 inline bool install_clock(){
@@ -306,7 +459,7 @@ inline bool install_clock(){
     real_swap_window=(void(__cdecl*)(void*))patch_import("SDL2.dll","SDL_GL_SwapWindow",(void*)hook_swap_window);
     real_time=(int32_t(__cdecl*)(int32_t*))patch_import("msvcrt.dll","time",(void*)hook_time);
     real_clock=(int32_t(__cdecl*)())patch_import("msvcrt.dll","clock",(void*)hook_clock);
-    return real_get_ticks&&real_swap_window&&real_time&&real_clock;
+    return install_batch_skip()&&install_render_rng()&&install_script_init_pin()&&install_thread_rng()&&real_get_ticks&&real_swap_window&&real_time&&real_clock;
 }
 
 }

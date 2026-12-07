@@ -33,14 +33,32 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
 - `src/online/lockstep.h`: import hooks (Moki's bridge doesn't patch imports; dr_online_start runs before the game opens
   controllers), virtual clock, frame end, four fake controllers always, the local controller on fake 0 before lockstep,
   real input hidden in lockstep (keys still go to dr_online_key), a seeded bot, a state hash.
-- Lessons: (1) the virtual clock must continue each copy's own real time (a jump either way stalls the game's frame
-  limiter, which sleeps for target - now); (2) let polls advance time past +16 ms per frame (cap 1000), or the limiter
-  waits forever; (3) the sync point must be INSIDE the load handler (`main-event-do-load` redirected to
-  `dr-ls-sync filesave{ game-load-continue }`, re-bound after every VM rebuild in bind_online_vm), not at the eval;
-  (4) every copy gets one identical FOCUS_GAINED at the sync (the game pauses the road when it thinks it lost focus).
-- Experiment (DRTC_LS_EXPERIMENT=ms, DRTC_LS_FIXTURE, DRTC_LS_FRAMES=a-b): two copies loading the save 13 s apart, the
-  same bot on pad 0: identical every frame through frame 660 (11 s); they split between 660 and 720. Investigating.
-- Seen: copies ran slower than 60 fps in the 150 s run (37 hash lines in ~138 s); check pacing / BelowNormal priority.
+- **Determinism: DONE (2026-12-07).** Two copies loading the save 13 s apart with the same bot on pad 0: 309 of 309
+  state hashes identical over 5 minutes (18,540 frames: driving, events, fights). What it took (all in lockstep.h,
+  start_clock and the install_* patches; coop-anything lessons 99-101 in practice):
+  1. A fixed clock (BaseMs = 100,000,000 ms) on every copy, one frame = ceil(frame*1000/60) ms, `_logic_ticks`
+     (0x530360) set to match, so every copy runs exactly one update per frame. (A per-copy base gave different update
+     counts per frame.)
+  2. The rest of the update batch the sync lands in is skipped (stub at `_mad_run` loop top 0x404f70): its length came
+     from the real clock.
+  3. At the sync: `_mad_ticks` 0x530320 = 0 (road exhaust every 4th update, `[0x530320]&3`), byte 0x9526e9 = 0,
+     `_main_state_timestamp` 0x86ca74 = 0 (timed state changes, e.g. event popups), the run RNG 0x9d6280/0x9d6284,
+     `_start_seconds` 0x530358 (script word mad-seconds) and `_demo_seconds` 0x530348.
+  4. Drawing gets its own RNG (both `_state_render` calls in `_mad_run` go through render_with_own_rng): the event
+     choice buttons draw from the RNG while rendering.
+  5. Continuing a run rebuilds the script VM a few frames before the load handler; the five `_script_init` calls go
+     through script_init_pinned (pinned RNG, held clock) while a lockstep load is armed.
+  6. The audio thread's sound effects (`_crunch_effect` ...) used the game RNG: every load/store of 0x567f60 in the RNG
+     functions goes through a stub, the game's thread uses the game's word, other threads their own.
+  Earlier: the sync is INSIDE the load handler (`main-event-do-load` -> `dr-ls-sync filesave{ game-load-continue }`,
+  re-bound after each VM rebuild); one identical FOCUS_GAINED at the sync; only keys reach dr_online_key.
+- Test tools (env, tests only): DRTC_LS_EXPERIMENT/FIXTURE, DRTC_LS_FRAMES=a-b (per-frame line with hash),
+  DRTC_LS_RNGTRACE=a-b (hardware write watch on the RNG, all threads, -> rngtrace.txt; render writes skipped, T! = other
+  thread), DRTC_LS_DUMP=f1,f2 (.data+.bss -> dump_f.bin; diff two copies), DRTC_LS_BREAK=hexaddr (execute breakpoint,
+  logs callers), DRTC_LS_EVTRACE=a-b, DRTC_LS_BARE=1 (no main-mod tick in lockstep).
+- **Next: one game, different people.** The copies above are two separate games fed the same bot. Now: the input
+  stream over the main mod's Steam sockets (each PC sends its own pad, everyone applies all pads at frame + delay),
+  seats (player k = fake controller k, from sicks/seats), the host's run save sent to all and loaded at the same frame.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,

@@ -430,6 +430,9 @@ int dr_replica_mouse_buttons(void){
 }
 int dr_local_mouse_raid(void){return mouse_raid_active();}
 int dr_mouse_enabled(void){return mouse_aim_available;}
+/* Lockstep: every PC runs the game, so the real mouse must not steer aim on one copy only (it would split them).
+   Off from the sync on; mouse aim would have to travel in the input stream like a stick. */
+void dr_mouse_lockstep(void){mouse_aim_available=0;mouse_aim_pointer=0;mouse_edge_scroll=0;}
 int dr_mouse_settings(void){return mouse_manual_aim|(mouse_edge_scroll<<1)|(weapon_wheel_available?mouse_invert_weapon_wheel<<2:0);}
 int dr_pointer(float *x,float *y){
     MouseViewport v=mouse_viewport();
