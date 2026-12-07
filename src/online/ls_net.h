@@ -2,10 +2,13 @@
 // only its own controller. Messages ride the existing authenticated Steam connection, marked "LS" (handled before the
 // main mod's packet decoder): guests send to the host, the host relays to everyone. Each copy waits at the end of a
 // frame until it has every player's pad for the next one (input delay Delay frames), so all copies step together.
+static void eval_local(const char *word); // online.cpp
 static void ls_vote_step(uint32_t f,lockstep::Pad *in,int players); // ls_vote.h
+static int ls_menu_pad(lockstep::Pad &mine,uint32_t f); // ls_menu.h: the private pause menu (1: leave the run)
+static void (*ls_overlay)(); // ls_menu.h: drawn at the end of the game's own render pass while set
 namespace lsnet {
 constexpr uint32_t Delay=3;
-enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4};
+enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5};
 struct Slot{lockstep::Pad pad[4];uint8_t have=0;uint32_t frame=0;};
 static Slot ring[256];
 static bool active,armed_start;static int me=-1,players=0;
@@ -14,6 +17,10 @@ static uint64_t host_hash[64];static uint32_t host_hash_frame[64];static uint64_
 static lockstep::Bot bot;static bool use_bot;
 static unsigned matched,mismatched;
 static bool over,on_game_over; // over: the shared run ended (every copy leaves the game-over screen on the same frame)
+// a player who leaves sends Leave for the frame its next input was due; every copy has it before it needs that frame,
+// so from there on every copy stops waiting for them and frees their survivor at the same frame
+static uint32_t left_at[4];static bool quit_to_title;
+static bool gone(int k,uint32_t f){return left_at[k]&&f>=left_at[k];}
 
 static Slot &slot(uint32_t f){Slot &s=ring[f&255];if(s.frame!=f){s=Slot{};s.frame=f;}return s;}
 static void send_raw(Peer &p,const uint8_t *data,size_t n){
@@ -57,6 +64,16 @@ static void receive(int from,const uint8_t *b,size_t n){
             if(FILE *f=fopen(path,"wb")){fwrite(save_buf[file],1,save_len[file],f);fclose(f);}
         }
         armed_start=true;break;}
+    case Leave:{
+        if(n!=8||!active||over)return;
+        uint32_t f;memcpy(&f,b+3,4);int k=b[7];if(k>=4||left_at[k])return;
+        if(hosting&&k!=from+1)return;
+        if(hosting)send_to_guests(b,n,from);
+        char t[120];snprintf(t,sizeof(t),"lockstep net: player %d leaves the run at frame %u",k+1,f);log_line(t);
+        if(k==0){ // the host left: nobody relays the pads any more, so the shared run ends here
+            over=true;quit_to_title=true;log_line("lockstep net: the host left; shared session ended");
+        }else left_at[k]=f;
+        break;}
     case Hash:{
         if(!hosting||n!=15||from<0||from>2)return;
         uint32_t f;uint64_t h;memcpy(&f,b+3,4);memcpy(&h,b+7,8);
@@ -76,9 +93,16 @@ static void frame_end(uint32_t f){
         lockstep::set_pad(0,mine,lockstep::virtual_ms());for(int k=1;k<4;k++)lockstep::set_pad(k,lockstep::Pad{},lockstep::virtual_ms());
         return;
     }
+    if(ls_menu_pad(mine,f)){ // leave the run: tell everyone which frame we stop at, then go back to our own title
+        uint32_t at=f+1+Delay;uint8_t m[8]={'L','S',Leave};memcpy(m+3,&at,4);m[7]=uint8_t(me);
+        if(hosting)send_to_guests(m,8);else send_raw(peers[0],m,8);
+        over=true;quit_to_title=true;
+        char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: I left the run (from frame %u)",f,at);log_line(t);
+        return;
+    }
     uint8_t b[24];size_t n=pack_input(b,f+1+Delay,me,mine);store(f+1+Delay,me,mine);
     if(hosting)send_to_guests(b,n);else send_raw(peers[0],b,n);
-    const uint8_t want=uint8_t((1u<<players)-1);
+    uint8_t want=0;for(int k=0;k<players;k++)if(!gone(k,f+1))want|=uint8_t(1u<<k);
     uint64_t start=GetTickCount64(),told=start;
     while((slot(f+1).have&want)!=want){
         pump();
@@ -86,9 +110,14 @@ static void frame_end(uint32_t f){
         uint64_t now=GetTickCount64();
         if(now-told>2000){told=now;char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u waiting for players (have %x of %x)",f+1,slot(f+1).have,want);log_line(t);}
         if(now-start>30000){log_line("lockstep net: no input for 30 s; going on with neutral pads");break;}
+        if(over)return; // the host left while we waited
         Sleep(0);
     }
-    lockstep::Pad in[4];for(int k=0;k<4;k++)in[k]=k<players?slot(f+1).pad[k]:lockstep::Pad{};
+    lockstep::Pad in[4];for(int k=0;k<4;k++)in[k]=k<players&&!gone(k,f+1)?slot(f+1).pad[k]:lockstep::Pad{};
+    for(int k=1;k<players;k++)if(left_at[k]==f+1){ // their survivor goes back to the team (_try_unjoin, eax = player)
+        uint32_t a=uint32_t(k),fn=0x42d5f0;__asm__ volatile("call *%1":"+a"(a):"r"(fn):"ecx","edx","memory","cc");
+        char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d is gone; their survivor rejoins the team (%s)",f+1,k+1,a?"ok":"kept");log_line(t);
+    }
     ls_vote_step(f+1,in,players); // shared choice screens: everyone votes (the menu gets neutral pads meanwhile)
     for(int k=0;k<4;k++)lockstep::set_pad(k,in[k],lockstep::virtual_ms());
     // the run ends when the game-over screen closes: from there each player is back in their own title menus (save
@@ -143,7 +172,7 @@ static void seats_frame(uint32_t f){
     auto team_count=(int(__cdecl*)(int,int))uintptr_t(0x4b4830);auto team_at=(int(__cdecl*)(int,int))uintptr_t(0x4b48d0);
     if(team_count(1,1)<=0)return;
     for(int k=1;k<players&&k<4;k++){
-        if(seat_slot(k))continue;
+        if(seat_slot(k)||left_at[k])continue;
         auto owned=[&](int c){for(int j=0;j<4;j++){uint32_t t=seat_slot(j);if(t&&int(rd(t+0x148))==c)return true;}return false;};
         int c=-1;for(int i=0;i<4;i++){int x=team_at(i,1);if(x>=0&&!owned(x)){c=x;break;}}
         if(c<0)continue;
@@ -167,6 +196,7 @@ static void ls_net_tick(){
         for(int i=0;i<3;i++)if(peers[i].connection&&peers[i].session.phase==drnet::Phase::Ready&&seats[i+1].id)ready++;
         if(now-first>=strtoull(at,nullptr,10)&&ready>=want){sent=true;const char *fx=getenv("DRTC_LS_FIXTURE");lsnet::host_start(fx?fx:save_dir);}
     }
+    if(lsnet::quit_to_title){lsnet::quit_to_title=false;eval_local("quit-to-title");log_line("lockstep net: back to the title");}
     if(lsnet::armed_start){
         lsnet::armed_start=false;lsnet::loading=true;
         ls_sync_armed=true;lockstep::init_pin=ls_init_pin;ls_bind_sync();

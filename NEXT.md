@@ -86,6 +86,19 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   checks matched, 0 split; 2-2 tie by dice and 3-1 majority identical on all four.
   Known limit: the event text types out in drawing only (no simulation value says when the buttons appear), so a
   player can vote before the choices are drawn. People wait to read; bots don't.
+- **Private pause menu: WORKING (ls_menu.h).** Start (Esc/P) never reaches the shared game (it would pause every
+  copy): it opens PAUSED / RESUME / LEAVE THE RUN on that player's screen only, drawn at the end of the top screen's
+  render pass (run_ui.h wrappers; drawing at SwapWindow is too late, the frame is already on screen). The run goes
+  on; that player's pad is neutral while it's open. LEAVE THE RUN (press twice): the player sends Leave for the frame
+  its next input was due (it arrives before anyone needs that frame), every copy stops waiting for them and calls
+  `_try_unjoin` (0x42d5f0, eax = player) at that frame, so their survivor goes back to the team; the leaver goes
+  back to its title (`quit-to-title`). The host leaving ends the session for everyone. Lockstep keys no longer go
+  through dr_online_key's native menu shortcuts. Test switches DRTC_LS_TEST_PAUSE=frame (open 300 frames),
+  DRTC_LS_TEST_LEAVE=frame. Results: 3 players, menu open on one copy for 5 s then a guest left at 2404: 0 split
+  (139 checks), the other two in sync to the end; host leaving: the guest ends the session the same frame.
+  Not yet: settings in the menu (which settings are safe to change in one copy only), a player who drops without
+  Leave (still the 30 s neutral timeout, which can split), a player with the menu open can't vote (skipped after
+  15 s).
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,

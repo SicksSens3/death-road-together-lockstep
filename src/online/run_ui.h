@@ -184,6 +184,7 @@ static void guest_road_hud(){
 }
 namespace native_spectator {
 template<uintptr_t State> static void (*original)();
+static bool wrapped(int s){for(int w:{0x4d1400,0x4d1364,0x4d1374,0x4d1354,0x4d1344,0x4d147c,0x4d145c})if(s==w)return true;return false;}
 template<uintptr_t State> static void render(){
     if(hosting&&lobby_id&&party_active&&in_shared_run&&(State==0x4d1364||State==0x4d1374))host_road_hud();
     if(static const bool hl=getenv("DRTC_TEST_HUD_LOG")!=nullptr;hl&&hosting&&(State==0x4d1364||State==0x4d1374)){ // tests only
@@ -211,6 +212,9 @@ template<uintptr_t State> static void render(){
         mission::draw_ping_indicator(false);
         memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
     }
+    // lockstep's private menu goes over everything: drawn by the screen on top (an event over the room draws the
+    // room first), or by any of ours when the screen on top isn't one of them
+    if(ls_overlay&&(state()==int(State)||!wrapped(state())))ls_overlay();
     int seat=local_slot();if(!lobby_id||!party_active||run_ending||seat<0)return;
     int mask=hosting?int(living_seats()):mission::remote_living;
     if(mask<0||(mask&(1<<seat)))return;

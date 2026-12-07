@@ -1137,6 +1137,7 @@ static void update_tick(){update::tick();}
 #include "mission_game.h"
 #include "vote_game.h"
 #include "ls_vote.h" // lockstep votes and dice
+#include "ls_menu.h" // lockstep: the private pause menu
 
 #include "progression.h"
 #include "mission_panel.h"
@@ -1317,6 +1318,7 @@ extern "C" __declspec(dllexport) int __cdecl dr_online_key(uint8_t *event){
     if(static const bool bench=getenv("DRTC_TEST_HOST")||getenv("DRTC_TEST_GUEST_WALK")||getenv("DRTC_QA_ROAD_AUTOPICK");bench&&type==0x200&&(event[12]==13||event[12]==11)){
         static int n;if(n++<3)log_line("bench: hid a focus-lost window event");return 1;}
     if(type==0x300&&!event[13]&&scan==66){net_debug_overlay=!net_debug_overlay;return 1;}
+    if(ls_net_mode&&lockstep::clock_state.active)return 0; // lockstep: our keys are the pad (Esc: the private menu, ls_menu.h)
     if(console_ready && local_console.toggle_key(type,scan,event[13]!=0)){
         if(console_captures())close_local_console();
         else if(!hold_since){local_console.release=true;dr_clear_mouse_buttons();FN(0x475120,void,void)();}
