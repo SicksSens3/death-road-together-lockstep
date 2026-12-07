@@ -312,6 +312,7 @@ static void ls_rng_trace_flush(){
     fclose(f);
 }
 static bool ls_net_mode;
+static int ls_run_number; // (TEST ONLY: dump file names) the shared runs started so far
 static void ls_experiment_frame(uint32_t frame){
     // the next frame's pads: a seeded bot on pad 0 (the same on every copy), the others neutral
     if(!ls_net_mode)lockstep::set_pad(0,ls_bot.step(),lockstep::virtual_ms());
@@ -338,7 +339,7 @@ static void ls_experiment_frame(uint32_t frame){
     static unsigned dump_at[8];static int dumps=-1;
     if(dumps<0){dumps=0;if(const char *w=getenv("DRTC_LS_DUMP"))for(const char *p=w;*p&&dumps<8;){dump_at[dumps++]=unsigned(strtoul(p,(char**)&p,10));if(*p==',')p++;else break;}}
     for(int i=0;i<dumps;i++)if(dump_at[i]==frame){
-        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\dump_%u.bin",save_dir,frame);
+        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\dump_r%d_%u.bin",save_dir,ls_run_number,frame);
         if(FILE *f=fopen(path,"wb")){fwrite((const void*)uintptr_t(0x4d1000),1,0x638,f);fwrite((const void*)uintptr_t(0x50c000),1,0x53525c,f);fclose(f);}
     }
     if(frame%60)return;
@@ -353,6 +354,7 @@ static bool ls_net_loading();static void ls_net_frame_hook(uint32_t);static void
 static void ls_sync_native(void *){
     if(!ls_sync_armed)return;
     ls_sync_armed=false;
+    ++ls_run_number;
     ls_bot.rng=0x9E3779B97F4A7C15ull*7|1;
     lockstep::frame_end_hook=ls_net_loading()?ls_net_frame_hook:ls_experiment_frame;
     lockstep::start_clock(1700000000,12345,0x5eed); // (the host's values, once they come over the network)

@@ -192,7 +192,7 @@ static void tune_delay(uint32_t f){
 // end of frame f (inside SwapWindow): send our pad for f+1+delay, wait for everyone's pads for f+1, apply them
 static void frame_end(uint32_t f){
     // (after the run: this copy's own controller only, as before lockstep; its keyboard and mouse are events again)
-    lockstep::pass_local=over;
+    {static const bool no_pass=getenv("DRTC_LS_NO_PASS")!=nullptr;lockstep::pass_local=over&&!no_pass;} // (TEST ONLY switch)
     lockstep::Pad mine=over?lockstep::local_pad(false):use_bot?bot.step():lockstep::local_pad(true);
     if(over){ // after the run: everyone is in their own menus, so nothing more to share or compare
         lockstep::set_pad(0,mine,lockstep::virtual_ms());for(int k=1;k<4;k++)lockstep::set_pad(k,lockstep::Pad{},lockstep::virtual_ms());
@@ -256,6 +256,11 @@ static void begin(){ // at the sync, every copy
     matched=mismatched=0;waited_ms=0;hitches=0;
     memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
     ls_vote_reset();ls_menu_reset();
+    // game statics a fresh boot has at 0 but a run leaves behind (each copy ends a run differently): the zombie wave
+    // timer (_game_update_state), the walk sound frame (_human_anim_walk), the last sound thing, and the particles
+    // (some carry callbacks that touch the game)
+    *(volatile uint32_t*)0x7cbd48=0;*(volatile uint32_t*)0x7d1cf8=0;*(volatile uint32_t*)0x7cba24=0;
+    ((void(__cdecl*)())uintptr_t(0x41ef40))();
     active=true;delay=start_delay>=1&&start_delay<=MaxDelay?start_delay:Delay;sent_to=delay+1;applied=0;
     for(uint32_t f=1;f<=delay+1;f++)for(int k=0;k<players;k++)store(f,k,lockstep::Pad{});
     use_bot=getenv("DRTC_LS_BOT")!=nullptr;

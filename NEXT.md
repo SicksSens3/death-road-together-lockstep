@@ -162,7 +162,11 @@ bytes of .text (e.g. `_controls_test_key` 0x430990, his mouse bindings) and adds
   the game's time never jumps; its own keyboard and mouse reach the game again (lockstep::pass_local) and pad 0 is its
   own controller (no bot). begin() starts each run clean: input ring, leavers, over flags, hash records, the vote and
   the pause menu. Test only: DRTC_TEST_HOST_START and DRTC_LS_TEST_READY take a list of times (ms,ms...). Test, 2
-  players: run 1, the host leaves, both back in the lobby, START + READY again, run 2 in sync (20/20), back again.
+  players: run 1, the host leaves, both back in the lobby, START + READY again, run 2 in sync (20/20), back again. With 3 players run 2 split (frame ~900): game statics
+  a fresh boot has at 0 but a run leaves behind, different on each copy. begin() now zeroes them: the zombie wave timer
+  (_val in _game_update_state, 0x7cbd48), the walk sound frame (0x7d1cf8), the last sound thing (0x7cba24), and calls
+  _particles_init (0x41ef40; particles carry callbacks). Test, 3 players, 60 ms lag: three runs in a row, 0 split.
+  Test only: DRTC_LS_DUMP files are dump_r<run>_<frame>.bin; DRTC_LS_NO_PASS keeps local input hidden after a run.
 
 **Plan, in order:**
 1. Bring the main mod's tree into this repo (branch), building with its build.py; its runtime (GameCache: patched exe,
