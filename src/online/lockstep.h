@@ -337,6 +337,11 @@ inline void start_clock(int32_t start_time,uint32_t rng,uint32_t game_seed){
     // road's exhaust particles every 4th update: [0x530320]&3), so each copy would be on its own phase
     *(volatile uint32_t*)0x530320=0;
     *(volatile uint8_t*)0x9526e9=0;
+    // keys typed before the sync wait in the game's key buffer until a menu reads them (the game-over slot picker
+    // does): empty it and the input event ring, or one copy picks a different choice than the others
+    ((void (__cdecl *)())(uintptr_t)0x4042b0)(); // _input_clear_buffer (_keybuf and _inkey)
+    *(volatile uint32_t*)0x529304=0;*(volatile uint32_t*)0x529308=0; // _read_pos, _write_pos
+    memset((void*)uintptr_t(0x529320),0,0x7000); // _events (0x400 entries of 0x1c bytes)
     c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();rng_main_thread=c.main_thread;
     QueryPerformanceFrequency(&c.freq);QueryPerformanceCounter(&c.t0);
     *(volatile uint32_t*)RngState=rng;

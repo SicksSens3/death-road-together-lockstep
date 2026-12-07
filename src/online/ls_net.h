@@ -12,6 +12,7 @@ static uint8_t save_buf[2][262144];static uint32_t save_len[2];
 static uint64_t host_hash[64];static uint32_t host_hash_frame[64];static uint64_t guest_hash[4][64];static uint32_t guest_hash_frame[4][64];
 static lockstep::Bot bot;static bool use_bot;
 static unsigned matched,mismatched;
+static bool over,on_game_over; // over: the shared run ended (every copy leaves the game-over screen on the same frame)
 
 static Slot &slot(uint32_t f){Slot &s=ring[f&255];if(s.frame!=f){s=Slot{};s.frame=f;}return s;}
 static void send_raw(Peer &p,const uint8_t *data,size_t n){
@@ -70,6 +71,10 @@ static void pump(){
 // end of frame f (inside SwapWindow): send our pad for f+1+Delay, wait for everyone's pads for f+1, apply them
 static void frame_end(uint32_t f){
     lockstep::Pad mine=use_bot?bot.step():lockstep::local_pad(true);
+    if(over){ // after the run: everyone is in their own menus, so nothing more to share or compare
+        lockstep::set_pad(0,mine,lockstep::virtual_ms());for(int k=1;k<4;k++)lockstep::set_pad(k,lockstep::Pad{},lockstep::virtual_ms());
+        return;
+    }
     uint8_t b[24];size_t n=pack_input(b,f+1+Delay,me,mine);store(f+1+Delay,me,mine);
     if(hosting)send_to_guests(b,n);else send_raw(peers[0],b,n);
     const uint8_t want=uint8_t((1u<<players)-1);
@@ -83,6 +88,13 @@ static void frame_end(uint32_t f){
         Sleep(0);
     }
     for(int k=0;k<4;k++)lockstep::set_pad(k,k<players?slot(f+1).pad[k]:lockstep::Pad{},lockstep::virtual_ms());
+    // the run ends when the game-over screen closes: from there each player is back in their own title menus (save
+    // slots, profiles), which aren't shared, so the session stops here, on the same frame on every copy
+    if(((int(__cdecl*)())uintptr_t(0x4069e0))()==0x4d13f0)on_game_over=true; // _state_current: _game_over_state
+    else if(on_game_over){
+        over=true;char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u: the run is over; shared session ended (%u checks matched, %u split)",f,matched,mismatched);log_line(t);
+        return;
+    }
     if(f%60==0){
         uint32_t rng;unsigned live;uint64_t h=lockstep::state_hash(&rng,&live);
         if(hosting){unsigned i=(f/60)&63;host_hash[i]=h;host_hash_frame[i]=f;for(int k=1;k<players;k++)compare(k,f);}
@@ -137,7 +149,7 @@ static void seats_frame(uint32_t f){
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d takes character %d (%s)",f,k+1,c,seat_slot(k)?"ok":"failed");log_line(t);
     }
 }
-static void frame_hook(uint32_t f){frame_end(f);seats_frame(f);}
+static void frame_hook(uint32_t f){frame_end(f);if(!over)seats_frame(f);}
 }
 namespace lsnet{static bool loading;}
 // Each tick before lockstep: the host starts it (tests: DRTC_LS_NET_START=ms after the first tick, once
@@ -169,5 +181,5 @@ static void ls_net_tick(){
     }
 }
 static bool ls_net_loading(){return lsnet::loading;}
-static void ls_net_frame_hook(uint32_t f){lsnet::frame_hook(f);}
+static void ls_net_frame_hook(uint32_t f){lsnet::frame_hook(f);ls_net_mode=true;ls_experiment_frame(f);} // (+ the test logs and tools)
 static void ls_net_begin(){lsnet::loading=false;lsnet::begin();}

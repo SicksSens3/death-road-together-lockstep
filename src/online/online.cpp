@@ -309,9 +309,10 @@ static void ls_rng_trace_flush(){
     for(LONG i=0;i<n;i++){auto &h=ls_rng_hits[i];fprintf(f,"%u %s%x %x %x %x\n",h.frame,h.tid==lockstep::clock_state.main_thread?"":"T! ",h.eip,h.c[0],h.c[1],h.c[2]);}
     fclose(f);
 }
+static bool ls_net_mode;
 static void ls_experiment_frame(uint32_t frame){
     // the next frame's pads: a seeded bot on pad 0 (the same on every copy), the others neutral
-    lockstep::set_pad(0,ls_bot.step(),lockstep::virtual_ms());
+    if(!ls_net_mode)lockstep::set_pad(0,ls_bot.step(),lockstep::virtual_ms());
     static unsigned from=0,to=240;static bool read;
     if(!read){read=true;if(const char *w=getenv("DRTC_LS_FRAMES"))sscanf(w,"%u-%u",&from,&to);}
     if(frame>=from&&frame<=to){ // frame by frame (DRTC_LS_FRAMES=a-b, default 0-240): where two copies first differ
@@ -319,6 +320,12 @@ static void ls_experiment_frame(uint32_t frame){
         uint32_t hr;unsigned hl;uint64_t hh=lockstep::state_hash(&hr,&hl);
         char line[240];snprintf(line,sizeof(line),"lockstep: f %u h %016llx n %u rng %08x grng %08x mt %u st %x/%d cursor %d pick %d pad0 %d,%d %x",frame,(unsigned long long)hh,hl,*(volatile uint32_t*)lockstep::RngState,*(volatile uint32_t*)0x9d6284,*(volatile uint32_t*)0x530320,st,*(volatile int*)0x530320-*(volatile int*)0x86ca74,
             *(volatile int*)0x962a3c,*(volatile int*)0x962a44,lockstep::pads[0].axes[0],lockstep::pads[0].axes[1],lockstep::pads[0].buttons);log_line(line);
+        if(getenv("DRTC_LS_BUTTONS")){ // TEST ONLY: the native buttons on screen (label, handler, state bytes)
+            int n=*(volatile int*)0x6ca2e0;char b[600];int k=snprintf(b,sizeof(b),"lockstep: f %u pad1 %d,%d %x btns %d:",frame,lockstep::pads[1].axes[0],lockstep::pads[1].axes[1],lockstep::pads[1].buttons,n);
+            for(int i=0;i<n&&i<12&&k<560;i++){auto p=(const uint8_t*)0x6ca300+0x150*i;const char *l=*(const char*const*)(p+0xc8);
+                k+=snprintf(b+k,sizeof(b)-k," [%.14s %x %02x%02x%02x%02x]",l&&uintptr_t(l)>0x10000?l:"-",*(const uint32_t*)(p+0xe0),p[0xbc],p[0xbd],p[0xbe],p[0xbf]);}
+            log_line(b);
+        }
     }
     if(frame==600)for(unsigned id=0;id<6;id++){
         auto t=(const uint8_t*)(lockstep::Things+id*lockstep::ThingSize);char line[200];
