@@ -1,5 +1,9 @@
 # Where we left off
 
+**2026-12-07: first release, v0.6.0** (from sicks/lockstep-v2, zip sha256 9188366840ff6d63f6a2f2b055bfcbec56834a1d7c67f7287e0ebaf6280e1f52).
+Not yet tested on two real PCs. Known: different unlocks split the run (next fix: the host's unlocks for the run, players'
+own custom characters kept).
+
 ## 2026-12-06: back to pure lockstep, on top of the main mod (the owner decided)
 
 **Goal:** the same game as Death Road Together (death-road-together, the main mod), but every PC runs the real game in

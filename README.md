@@ -1,59 +1,63 @@
-# Death Road Together
+# Death Road Together (lockstep)
 
 *A DRtC Online mod.* Online co-op for **Death Road to Canada**, for up to four players over Steam.
 
 > **You need your own copy of Death Road to Canada.** Death Road Together is a mod, not the game. It doesn't include or download the game. Every player needs the game, bought on Steam (app 252610).
 
-The host runs the game; everyone else sees their own view of the same run, with their own camera and controls, so you can split up and explore different rooms.
+This is the **lockstep** version: every player's PC runs the real game, and all of them play the same run frame by frame. You get the game's own animations, sounds, road and HUD on every screen.
 
 ## Install (one click)
 
 1. **Close the game.**
-2. **Download [`Install-Death-Road-Together.cmd`](https://github.com/SicksSens3/death-road-together/releases/latest/download/Install-Death-Road-Together.cmd)** and **double-click it**.
-   (Windows may warn you the first time: click *More info* → *Run anyway*.)
-3. It finds Death Road to Canada through Steam, downloads the newest Death Road Together, checks it, and installs it.
-4. **Press Play** on Death Road to Canada in Steam.
+2. **Download [`Install-Death-Road-Together.cmd`](https://github.com/SicksSens3/death-road-together-lockstep/releases/latest/download/Install-Death-Road-Together.cmd)** and **double-click it**.
+3. Windows may warn you the first time ("Windows protected your PC"). Click **More info**, then **Run anyway**.
+4. The installer finds Death Road to Canada through Steam, downloads the newest version, checks it and installs it. When it says **is installed**, press Enter to close it.
 
-![The installer](docs/images/installer.png)
+   ![The installer](docs/images/installer.png)
 
-Everyone in a lobby needs the same version. If you had the old Death Road Together installed, the installer removes it for you.
+5. **Press Play** on Death Road to Canada in Steam.
+
+This installs into the same place as the other Death Road Together and replaces it. **Everyone in a lobby needs this same version** (it shows in the top-left corner of the title screen).
 
 <details>
 <summary>Install by hand instead</summary>
 
-Download `Online-Mod.zip` from the release, put its `Online Mod` folder into the game's folder (Steam: right-click the game → *Manage* → *Browse local files*), next to `prog.exe`, and run `Online Mod\Setup Online.cmd`.
+Download `Online-Mod.zip` from the release. Open the game's folder (Steam: right-click the game → *Manage* → *Browse local files*) and put the zip's `Online Mod` folder in it, next to `prog.exe`. Then run `Online Mod\Setup Online.cmd`.
 </details>
 
 ## Updating
 
-You don't need to download anything again. When a new version is out:
-
-a pulsing **NEW UPDATE** button shows in the bottom-right corner of the title screen. Click it: the game
-closes, installs the update and starts again by itself. Running the installer again also updates.
+You don't need to download anything again. When a new version is out, a pulsing **NEW UPDATE** button shows in the bottom-right corner of the title screen. Click it: the game closes, installs the update and starts again by itself. Running the installer again also updates.
 
 ![The NEW UPDATE button](docs/images/new-update.png)
 
 ## Playing together
 
-**The lobby is on the title screen.** The leader presses **INVITE FRIENDS** and picks Steam friends; friends accept the Steam invite. Each player picks their own survivor in their slot. **OPEN LOBBY** lets any Steam friend join without an invite. The leader presses **START GAME**.
+1. **The host (player 1) presses INVITE FRIENDS** and invites friends through Steam. Friends accept the Steam invite.
+2. **Everyone picks their survivor** by clicking their own card.
+3. **Friends press READY UP.** A paint blob in your colour shows on your card when you're ready (P1 gold, P2 purple, P3 cyan, P4 green).
+4. **The host presses START GAME and picks the mode.** Everyone sees which mode it is.
 
-![The title screen lobby](docs/images/title-lobby.png)
+   ![Two friends ready, the host about to pick the mode](docs/images/lobby-ready.png)
 
-**Inviting:** **INVITE FRIENDS** → **INVITE** opens Steam's own invite window. Or **COPY FRIEND CODE** and send the code to a friend: they copy it and choose **JOIN WITH FRIEND CODE** (in *JOIN A FRIEND*, or EXTRA's multiplayer settings). **REFRESH FRIEND CODE** makes a new code, so old ones stop working. Your card shows your spray tag, so you know your colour.
+5. **When everyone is ready, a 5-second countdown starts**, then the run starts on every PC at once.
 
-![The invite screen](docs/images/invite-screen.png)
+   ![The countdown](docs/images/lobby-countdown.png)
 
-**Your own view.** Everyone has their own camera and controls. Guests hear the host's sounds and see the host's lighting around their own survivor.
+**In the run:** Esc opens a pause menu on your screen only. The run keeps going for everyone else, so be quick. **LEAVE THE RUN** takes you back to the title. When a run ends, everyone goes back to the lobby and can start another.
 
-![Host and guest in the same building](docs/images/host-and-guest.png)
-
-**Votes.** Road events are voted on. Your vote lands on your choice as a spray-paint tag in your colour (P1 gold, P2 purple, P3 cyan, P4 green), with its own random drips.
+**Votes.** Road events are voted on. Your vote lands on your choice as a spray-paint tag in your colour.
 
 ![A vote tag](docs/images/vote-tag.png)
 
-**Ties roll a d20.** Any tie for the most votes is settled by a d20 per tied choice: the dice spin and land, the winner is blessed by a beam of light, the losers crack and shatter.
+**Ties roll a d20.** Any tie for the most votes is settled by a d20 per tied choice.
 
 ![The d20 tie-break](docs/images/d20.png)
+
+## Known problems
+
+- **Different unlocks can break the run.** If the host and a friend have unlocked different upgrades, perks or traits, the run can go out of sync. A fix is coming (the run will use the host's unlocks; your own custom characters will still work). For now, play with friends who have similar saves.
+- A friend whose shop upgrades differ from the host's gets an upgrade warning when joining. Accept it to join.
 
 ## Removing it
 
