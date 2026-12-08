@@ -1172,6 +1172,7 @@ static void update_tick(){update::tick();}
 #include "vote_game.h"
 #include "ls_vote.h" // lockstep votes and dice
 #include "ls_menu.h" // lockstep: the private pause menu
+#include "ls_sync.h" // lockstep: split checks and reports
 
 #include "progression.h"
 #include "mission_panel.h"

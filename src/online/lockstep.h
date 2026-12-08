@@ -110,6 +110,18 @@ inline uint64_t state_hash(uint32_t *rng,unsigned *live){
     mix(n);*live=n;return h;
 }
 
+// The x87 control word (precision and rounding of every float sum the game does): graphics drivers and overlays
+// (OBS, Discord, Steam) may change it on one PC and not another, which makes the same maths give different answers.
+// In lockstep it is pinned to one value on every copy: at the sync, after each draw and after each frame's swap.
+// fpu_seen: the first other value found (for the split report), fpu_fixes: how often it had to be put back.
+constexpr uint16_t PinnedFpu=0x027F; // 53-bit precision, round to nearest, all exceptions masked
+inline uint16_t fpu_seen;inline uint32_t fpu_fixes;
+inline void pin_fpu(){
+    uint16_t cw;__asm__ volatile("fnstcw %0":"=m"(cw));
+    if(cw==PinnedFpu)return;
+    if(!fpu_seen)fpu_seen=cw;fpu_fixes++;
+    uint16_t w=PinnedFpu;__asm__ volatile("fldcw %0"::"m"(w));
+}
 inline void *game_window;
 // Set from the sync until the next frame end: the rest of the game's current update batch is skipped (its length
 // came from this copy's real clock, before the sync). See install_batch_skip.
@@ -130,6 +142,7 @@ inline void __cdecl hook_swap_window(void *window){
     }
     else local_frame();
     real_swap_window(window);
+    if(c.active)pin_fpu();
 }
 
 // ---------------------------------------------------------------- fake controllers (pad.rs, localpad.rs)
@@ -348,6 +361,7 @@ inline void start_clock(int32_t start_time,uint32_t rng,uint32_t game_seed){
     c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();rng_main_thread=c.main_thread;
     QueryPerformanceFrequency(&c.freq);QueryPerformanceCounter(&c.t0);
     *(volatile uint32_t*)RngState=rng;
+    {uint16_t cw;__asm__ volatile("fnstcw %0":"=m"(cw));fpu_seen=cw==PinnedFpu?0:cw;fpu_fixes=0;pin_fpu();fpu_fixes=0;}
     c.active=true;
     // every copy gets the same single "focus gained" now (real focus changes differ per PC and are hidden in
     // lockstep, and the game pauses the road when it thinks it lost focus)
@@ -385,6 +399,7 @@ inline void __cdecl render_with_own_rng(){
     auto game=*(volatile uint32_t*)RngState;
     if(clock_state.active)*(volatile uint32_t*)RngState=render_rng;
     in_render=true;((void(__cdecl*)())uintptr_t(0x406a60))();in_render=false; // _state_render
+    if(clock_state.active)pin_fpu();
     if(clock_state.active){render_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
 }
 inline bool install_render_rng(){

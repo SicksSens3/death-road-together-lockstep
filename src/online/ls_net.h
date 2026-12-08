@@ -7,6 +7,9 @@ static void ls_vote_step(uint32_t f,lockstep::Pad *in,int players); // ls_vote.h
 static int ls_menu_pad(lockstep::Pad &mine,uint32_t f); // ls_menu.h: the private pause menu (1: leave the run)
 static void (*ls_overlay)(); // ls_menu.h: drawn at the end of the game's own render pass while set
 static void ls_vote_reset();static void ls_menu_reset(); // ls_vote.h, ls_menu.h: a new run starts clean
+static void ls_sync_take(uint32_t f);static void ls_sync_split(int k,uint32_t f); // ls_sync.h: split reports
+static void ls_sync_receive(int from,const uint8_t *b,size_t n);static void ls_sync_reset();
+static void ls_sync_fix_point(uint32_t f,bool marked);static void ls_sync_mark(lockstep::Pad &pad,uint32_t g);
 namespace lsnet {
 // Input delay (frames): each player's pads go into the frame `delay` ahead of the one they are pressed in. Each copy
 // uses the host's current value for its own pads; pads carry absolute frame numbers, so a change never makes copies
@@ -85,12 +88,13 @@ static void send_window(bool reliable=false){
 }
 static double now_ms(){LARGE_INTEGER c,fq;QueryPerformanceCounter(&c);QueryPerformanceFrequency(&fq);return double(c.QuadPart)*1000.0/double(fq.QuadPart);}
 static double rtt[4]; // host: each guest's round trip (ms, smoothed)
-static void compare(int k,uint32_t f){ // host: player k's hash for frame f against ours, once both are in
-    unsigned i=(f/60)&63;
+static void compare(int k,uint32_t f){ // host: player k's hash for frame f against ours, once both are in (every frame)
+    unsigned i=f&63;
     if(host_hash_frame[i]!=f||guest_hash_frame[k][i]!=f)return;
     guest_hash_frame[k][i]=UINT32_MAX;
     bool same=host_hash[i]==guest_hash[k][i];same?++matched:++mismatched;
-    if(!same||f%600==0){char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u player %d %s (%u matched, %u split so far)",f,k+1,same?"in sync":"SPLIT",matched,mismatched);log_line(t);}
+    if(!same)ls_sync_split(k,f);
+    if((!same&&mismatched<=3)||f%600==0){char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u player %d %s (%u matched, %u split so far)",f,k+1,same?"in sync":"SPLIT",matched,mismatched);log_line(t);}
 }
 // a message with the LS mark: from = the peer it came on (host: peers[i] is seat i+1; guest: peers[0] is the host)
 static void receive(int from,const uint8_t *b,size_t n){
@@ -154,9 +158,10 @@ static void receive(int from,const uint8_t *b,size_t n){
     case Hash:{
         if(!hosting||n!=15||from<0||from>2)return;
         uint32_t f;uint64_t h;memcpy(&f,b+3,4);memcpy(&h,b+7,8);
-        unsigned i=(f/60)&63;guest_hash[from+1][i]=h;guest_hash_frame[from+1][i]=f;
+        unsigned i=f&63;guest_hash[from+1][i]=h;guest_hash_frame[from+1][i]=f;
         compare(from+1,f);
         break;}
+    case 11:case 12:case 13:ls_sync_receive(from,b,n);break; // split reports (ls_sync.h)
     }
 }
 static void pump(){
@@ -208,6 +213,8 @@ static void frame_end(uint32_t f){
     }
     if(hosting)tune_delay(f);
     for(uint32_t g=sent_to+1;g<=f+1+delay;g++)store(g,me,mine); // (a longer delay: the frames between get this pad too)
+    // host: a correction goes on the newest frame of our pad, one nobody has yet (ls_sync.h)
+    if(hosting&&f+1+delay>sent_to){Slot &s=slot(f+1+delay);ls_sync_mark(s.pad[me],f+1+delay);}
     if(f+1+delay>sent_to)sent_to=f+1+delay;
     send_window();
     auto want=[&]{uint8_t w=0;for(int k=0;k<players;k++)if(!gone(k,f+1))w|=uint8_t(1u<<k);return w;};
@@ -228,7 +235,7 @@ static void frame_end(uint32_t f){
      auto &c=lockstep::clock_state;if(w>1)c.t0.QuadPart+=int64_t(w*double(c.freq.QuadPart)/1000.0);}
     applied=f+1;
     if(f%600==0&&f){char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u: delay %u, %u hitches, waited %.0f ms for input in the last 10 s",f,delay,hitches,waited_ms);log_line(t);waited_ms=0;hitches=0;}
-    lockstep::Pad in[4];for(int k=0;k<4;k++)in[k]=k<players&&!gone(k,f+1)?slot(f+1).pad[k]:lockstep::Pad{};
+    lockstep::Pad in[4];for(int k=0;k<4;k++){in[k]=k<players&&!gone(k,f+1)?slot(f+1).pad[k]:lockstep::Pad{};in[k].buttons&=~(1u<<31);} // (bit 31: the correction mark, not a button)
     for(int k=1;k<players;k++)if(left_at[k]==f+1){ // their survivor goes back to the team (_try_unjoin, eax = player)
         uint32_t a=uint32_t(k),fn=0x42d5f0;__asm__ volatile("call *%1":"+a"(a):"r"(fn):"ecx","edx","memory","cc");
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d is gone; their survivor rejoins the team (%s)",f+1,k+1,a?"ok":"kept");log_line(t);
@@ -242,10 +249,12 @@ static void frame_end(uint32_t f){
         over=true;char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u: the run is over; shared session ended (%u checks matched, %u split)",f,matched,mismatched);log_line(t);
         return;
     }
-    if(f%60==0){
+    { // every frame: hash, keep a copy for a split report, and compare (host) or send ours (guests)
+        ls_sync_take(f);
+        ls_sync_fix_point(f,(slot(f).pad[0].buttons>>31)&1); // (the host marked this frame: correct it now)
         uint32_t rng;unsigned live;uint64_t h=lockstep::state_hash(&rng,&live);
-        if(hosting){unsigned i=(f/60)&63;host_hash[i]=h;host_hash_frame[i]=f;for(int k=1;k<players;k++)compare(k,f);}
-        else{uint8_t m[15]={'L','S',Hash};memcpy(m+3,&f,4);memcpy(m+7,&h,8);send_raw(peers[0],m,15);}
+        if(hosting){unsigned i=f&63;host_hash[i]=h;host_hash_frame[i]=f;for(int k=1;k<players;k++)compare(k,f);}
+        else{uint8_t m[15]={'L','S',Hash};memcpy(m+3,&f,4);memcpy(m+7,&h,8);send_raw(peers[0],m,15,false);}
         if(f%600==0){char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u hash %016llx things %u",f,(unsigned long long)h,live);log_line(t);}
     }
 }
@@ -255,7 +264,7 @@ static void begin(){ // at the sync, every copy
     over=on_game_over=quit_to_title=false;lockstep::pass_local=false;memset(left_at,0,sizeof(left_at));
     matched=mismatched=0;waited_ms=0;hitches=0;
     memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
-    ls_vote_reset();ls_menu_reset();
+    ls_vote_reset();ls_menu_reset();ls_sync_reset();
     // game statics a fresh boot has at 0 but a run leaves behind (each copy ends a run differently): the zombie wave
     // timer (_game_update_state), the walk sound frame (_human_anim_walk), the last sound thing, and the particles
     // (some carry callbacks that touch the game)
