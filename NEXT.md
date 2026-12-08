@@ -1,6 +1,8 @@
 # Where we left off
 
-**2026-12-08 (not released): the real two-PC splits found and fixed.** Two test copies given the owner's own
+**2026-12-08: v0.6.4 released** (zip sha256 f5afe23004c397f6e404cd1188100283f67edd8b9035207ca78a5af3b8ed10a6): the real two-PC splits found and fixed. Next: a real two-PC run.
+
+**The fixes in 0.6.4:** Two test copies given the owner's own
 custchars.save and settings_v5.data split (frame 1 and frame 354); cheevos.save and gstats.save didn't. Three causes,
 each found by bisecting the files and an RNG-caller trace (DRTC_TEST_RNG_TRACE=frame logs every game-thread RNG draw
 with the code addresses on the stack, both copies, into rng_trace.txt):
