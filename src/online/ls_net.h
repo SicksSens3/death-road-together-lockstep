@@ -19,7 +19,7 @@ namespace lsnet {
 constexpr uint32_t Delay=3,MaxDelay=15,Window=24;
 static uint32_t delay=Delay,sent_to,applied;
 static uint32_t start_delay; // the delay a run starts with (GO carries it, so every copy starts the same) // sent_to: the last frame our pad is in; applied: the last frame applied
-enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20}; // (11-14: ls_sync.h)
+enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20,StatsChunk=21}; // (11-14: ls_sync.h)
 // the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
 // the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
 static uint8_t ready_mask,count_left;static uint64_t count_from;
@@ -70,6 +70,14 @@ static uint8_t save_buf[2][262144];static uint32_t save_len[2];
 // sends its custchars.save before GO; every copy (the host too) loads that list into its game's memory for the run
 // (the custom character table is put back byte for byte afterwards; nothing is written to anyone's custchars.save).
 static uint8_t cust_buf[131072];static uint32_t cust_len;static bool cust_have;
+// The run's unlocks (gstats.save: the unlocked perks, traits and modes, the win and kill counts). The game reads them
+// on the road (the perks and traits it rolls for the people it makes), so a copy with other unlocks drew other
+// numbers. The host sends its gstats.save before GO. A guest keeps its own file aside (dr-own-gstats.save) and puts
+// the host's in its place for the run: the game rebuilds its script VM at the start of a run and reads gstats.save
+// again then, before any of this mod's script words exist, so the file itself has to be the host's. When the run is
+// over, the guest's own file comes back with what went up during the run added (see merge_stat); a copy that
+// crashed mid-run puts its own file back at its next start.
+static char stats_buf[65536];static uint32_t stats_len;static bool stats_have;
 static uint64_t host_hash[64];static uint32_t host_hash_frame[64];static uint64_t guest_hash[4][64];static uint32_t guest_hash_frame[4][64];
 static lockstep::Bot bot;static bool use_bot;
 static unsigned matched,mismatched;
@@ -98,6 +106,17 @@ static void send_customs(){ // host, before GO
         memcpy(m+4,&off,4);memcpy(m+8,&cust_len,4);memcpy(m+12,cust_buf+off,len);send_to_guests(m,12+len);off+=len;
     }while(off<cust_len);
     char t[96];snprintf(t,sizeof(t),"lockstep net: sent the run's custom characters (%u bytes)",cust_len);log_line(t);
+}
+static void send_stats(){ // host, before GO
+    eval_local("gstats{ save }"); // (the file as it is in the host's memory now)
+    char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\gstats.save",save_dir);
+    stats_len=0;if(FILE *f=fopen(path,"rb")){stats_len=uint32_t(fread(stats_buf,1,sizeof(stats_buf),f));if(fgetc(f)!=EOF)stats_len=0;fclose(f);}
+    stats_have=true;
+    uint32_t off=0;do{
+        uint32_t len=std::min<uint32_t>(1000,stats_len-off);uint8_t m[1012]={'L','S',StatsChunk,0};
+        memcpy(m+4,&off,4);memcpy(m+8,&stats_len,4);memcpy(m+12,stats_buf+off,len);send_to_guests(m,12+len);off+=len;
+    }while(off<stats_len);
+    char t[96];snprintf(t,sizeof(t),"lockstep net: sent the run's unlocks (%u bytes)",stats_len);log_line(t);
 }
 static void send_up(const uint8_t *data,size_t n,bool reliable=true){if(hosting)send_to_guests(data,n,-1,reliable);else send_raw(peers[0],data,n,reliable);}
 // Our pads for the last Window frames up to sent_to, in one unreliable message ('L','S',Input,player,first frame,
@@ -167,6 +186,12 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(total>sizeof(cust_buf)||off+(n-12)>total)return;
         if(off==0)cust_have=false;
         memcpy(cust_buf+off,b+12,n-12);cust_len=total;if(off+(n-12)==total)cust_have=true;break;}
+    case StatsChunk:{
+        if(hosting||n<12)return;
+        uint32_t off,total;memcpy(&off,b+4,4);memcpy(&total,b+8,4);
+        if(total>sizeof(stats_buf)||off+(n-12)>total)return;
+        if(off==0)stats_have=false;
+        memcpy(stats_buf+off,b+12,n-12);stats_len=total;if(off+(n-12)==total)stats_have=true;break;}
     case Go:{
         if(hosting||n!=8)return;
         players=b[3];human_mask=b[7]?b[7]:uint8_t((1u<<players)-1);for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
@@ -334,7 +359,7 @@ static bool host_start(const char *folder,int slot){
             memcpy(m+4,&off,4);memcpy(m+8,&save_len[file],4);memcpy(m+12,save_buf[file]+off,len);send_to_guests(m,12+len);
         }
     }
-    send_customs();
+    send_customs();send_stats();
     start_delay=Delay;uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent the run (%u+%u bytes) and GO to %d guests",save_len[0],save_len[1],connected);log_line(t);
     armed_start=true;start_new=false;return true;
@@ -345,7 +370,7 @@ static bool host_start(const char *folder,int slot){
 static void host_start_new(){
     count_players();int connected=__builtin_popcount(human_mask)-1;me=0;load_slot=SharedSlot;
     start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
-    send_customs();
+    send_customs();send_stats();
     uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
     armed_start=true;start_new=true;
@@ -489,8 +514,94 @@ static void restore_customs(){
     int count=0;for(int i=0;i<256;i++)if(cust_saved[i*0x2e0+28])count++;
     char t[96];snprintf(t,sizeof(t),"lockstep net: this copy's own custom characters are back (%d in the table)",count);log_line(t);
 }
+// The run's unlocks (see stats_buf). A guest only: the host plays on its own.
+static bool stats_swapped;
+static void stats_path(char (&path)[MAX_PATH],const char *name){snprintf(path,sizeof(path),"%s\\%s",save_dir,name);}
+static uint32_t read_text(const char *name,char *buf,uint32_t size){
+    char path[MAX_PATH];stats_path(path,name);uint32_t n=0;
+    if(FILE *f=fopen(path,"rb")){n=uint32_t(fread(buf,1,size-1,f));if(fgetc(f)!=EOF)n=0;fclose(f);}
+    buf[n]=0;return n;
+}
+static void use_run_stats(){
+    if(hosting)return;
+    if(!lsnet::stats_have||!lsnet::stats_len){log_line("lockstep net: no unlocks from the host; this copy keeps its own (it may split)");return;}
+    eval_local("gstats{ save }"); // this copy's own, on disk as they are now
+    char own[MAX_PATH],kept[MAX_PATH];stats_path(own,"gstats.save");stats_path(kept,"dr-own-gstats.save");
+    // (a kept file already there is this player's own from a run that never finished: it stays the one to go back to)
+    if(GetFileAttributesA(kept)==INVALID_FILE_ATTRIBUTES&&!CopyFileA(own,kept,TRUE)){
+        log_line("lockstep net: cannot keep this copy's own unlocks aside; it keeps them for the run (it may split)");return;
+    }
+    FILE *f=fopen(own,"wb");if(!f){log_line("lockstep net: cannot write the run's unlocks; this copy keeps its own (it may split)");return;}
+    bool ok=fwrite(lsnet::stats_buf,1,lsnet::stats_len,f)==lsnet::stats_len;ok=fclose(f)==0&&ok;
+    stats_swapped=true;eval_local("gstats{ load }");
+    char t[120];snprintf(t,sizeof(t),"lockstep net: the run uses the host's unlocks (%u bytes%s)",lsnet::stats_len,ok?"":", WRITE FAILED");log_line(t);
+}
+// A copy that crashed or was closed mid-run: its own file is still aside. Put it back (what that run earned is lost).
+static void recover_own_stats(){
+    char own[MAX_PATH],kept[MAX_PATH];stats_path(own,"gstats.save");stats_path(kept,"dr-own-gstats.save");
+    if(stats_swapped||GetFileAttributesA(kept)==INVALID_FILE_ATTRIBUTES)return;
+    if(MoveFileExA(kept,own,MOVEFILE_REPLACE_EXISTING)){eval_local("gstats{ load }");log_line("lockstep net: put back this copy's own unlocks (kept aside by a run that didn't finish)");}
+}
+// One line of gstats.save: "<number> gstats{ ' <name> } <to".
+static bool stat_line(const char *line,char (&name)[64],long long &v){
+    return sscanf(line,"%lld gstats{ ' %63s } <to",&v,name)==2;
+}
+static bool stat_of(const char *text,const char *name,long long &v){
+    for(const char *l=text;*l;){
+        char n[64];long long x;
+        if(stat_line(l,n,x)&&!strcmp(n,name)){v=x;return true;}
+        l=strchr(l,'\n');if(!l)break;l++;
+    }
+    return false;
+}
+static bool starts_with(const char *s,const char *p){return !strncmp(s,p,strlen(p));}
+static bool ends_with(const char *s,const char *p){size_t a=strlen(s),b=strlen(p);return a>=b&&!strcmp(s+a-b,p);}
+// A stat that went from s (the host's, at the start) to e (at the end of the run): the player's own value o after it.
+static bool merge_stat(const char *n,long long s,long long e,long long &o){
+    if(e==s)return false;
+    static const char *const options[]={"vacuum-","storm-","carfinder-","screenshake-","flashytext-","sycadiff-","ZOMBOP_CAP",
+        "newschecked","twitter-","oldstats-","bugfix-","old-"};
+    for(auto p:options)if(starts_with(n,p))return false; // settings: the player's own
+    long long was=o;
+    if(ends_with(n,"-streak")&&!starts_with(n,"best-"))o=e>s?o+(e-s):e; // a win adds to the streak, a loss ends it
+    else if(starts_with(n,"total-")||starts_with(n,"wins-")||!strcmp(n,"toilets-opened")||!strcmp(n,"ugnome-found")){if(e>s)o+=e-s;}
+    else if(!strcmp(n,"zombo-point"))o=std::max(0LL,o+(e-s));
+    else if(e>s)o=std::max(o,e); // unlocks and records (perk-, trait-, ugnome-, best-, tutorial-done, ...)
+    return o!=was;
+}
+static char stats_end[65536],stats_own[65536],stats_out[70000];
+static void restore_stats(){
+    if(auto e=getenv("DRTC_LS_TEST_EARN"))eval_local(e); // TEST ONLY: script run on the run's stats before they're merged
+    eval_local("gstats{ save }"); // the run's values (the host's, and what the run changed)
+    stats_swapped=false;
+    read_text("gstats.save",stats_end,sizeof(stats_end));
+    uint32_t own=read_text("dr-own-gstats.save",stats_own,sizeof(stats_own));
+    if(!own){log_line("lockstep net: this copy's own unlocks are missing; it keeps the run's");return;}
+    static char start[sizeof(lsnet::stats_buf)+1];memcpy(start,lsnet::stats_buf,lsnet::stats_len);start[lsnet::stats_len]=0;
+    size_t out=0;int changed=0;char names[200]="";bool fits=true;
+    for(const char *l=stats_own;*l;){
+        const char *nl=strchr(l,'\n');size_t len=nl?size_t(nl-l+1):strlen(l);
+        char n[64];long long o,s,e;
+        if(stat_line(l,n,o)&&stat_of(start,n,s)&&stat_of(stats_end,n,e)&&merge_stat(n,s,e,o)){
+            const char *rest=strchr(l,' '); // " gstats{ ' name } <to" and the line end, as they were
+            out+=snprintf(stats_out+out,sizeof(stats_out)-out,"%lld",o);
+            size_t r=len-size_t(rest-l);if(out+r<sizeof(stats_out)){memcpy(stats_out+out,rest,r);out+=r;}else fits=false;
+            changed++;if(strlen(names)+strlen(n)+2<sizeof(names)){if(*names)strcat(names," ");strcat(names,n);}
+        }else if(out+len<sizeof(stats_out)){memcpy(stats_out+out,l,len);out+=len;}else fits=false;
+        l+=len;
+    }
+    char path[MAX_PATH],kept[MAX_PATH],tmp[MAX_PATH];stats_path(path,"gstats.save");stats_path(kept,"dr-own-gstats.save");stats_path(tmp,"dr-gstats-merge.tmp");
+    bool ok=false;
+    if(fits&&out<sizeof(stats_out)-16)if(FILE *f=fopen(tmp,"wb")){ok=fwrite(stats_out,1,out,f)==out;ok=fclose(f)==0&&ok;ok=ok&&MoveFileExA(tmp,path,MOVEFILE_REPLACE_EXISTING);}
+    if(!ok){DeleteFileA(tmp);ok=MoveFileExA(kept,path,MOVEFILE_REPLACE_EXISTING);changed=0;*names=0;} // (at least the own file, as it was)
+    else DeleteFileA(kept);
+    eval_local("gstats{ load }");
+    char t[320];snprintf(t,sizeof(t),"lockstep net: this copy's own unlocks are back%s; %d earned in the run added%s%s",ok?"":" (FAILED)",changed,*names?": ":"",names);log_line(t);
+}
 static void ls_net_tick(){
     lsnet::lobby_tick();
+    {static bool checked;if(!checked&&at_title()){checked=true;recover_own_stats();}}
+    if(stats_swapped&&at_title()&&!lsnet::loading&&!lsnet::armed_start&&(!lsnet::active||lsnet::over))restore_stats();
     if(cust_swapped&&(lsnet::over||(!lsnet::active&&!lsnet::loading&&!lsnet::armed_start)))restore_customs();
     static const char *at=getenv("DRTC_LS_NET_START");static uint64_t first;static bool sent;
     if(at&&hosting&&lobby_id&&!sent){
@@ -506,6 +617,7 @@ static void ls_net_tick(){
     if(lsnet::armed_start){
         lsnet::armed_start=false;lsnet::loading=true;
         use_run_customs(); // (before the run starts: the game shuffles them into the run's pool at its start)
+        use_run_stats();
         char slot[24];snprintf(slot,sizeof(slot),"%d saveslot!",lsnet::load_slot);
         ls_sync_armed=true;ls_sync_new=lsnet::start_new;lockstep::init_pin=ls_init_pin;ls_bind_sync();
         ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)(slot);

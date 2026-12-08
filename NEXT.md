@@ -1,6 +1,21 @@
 # Where we left off
 
-**2026-12-08, after 0.6.5 (not released yet):** two fixes found by click-driven bench tests.
+**2026-12-08: v0.6.6 released** (zip sha256 b6da3cf6466e91dcc11d53bd68b77acf51e45fb708c7fef04ec61fb46e9befbe): each
+player keeps their own unlocks, plus the two fixes below.
+- **Separate unlocks** (the owner's ask: join with your own custom characters and unlocked traits). gstats.save (perk
+  levels, traits, modes, wins, kills, a few options) is read on the road, so different unlocks split. The host sends
+  its gstats.save before GO (op StatsChunk=21, like CustChunk); a guest keeps its own aside as dr-own-gstats.save and
+  writes the host's in its place for the run. It has to be the file: starting/continuing a run rebuilds the script VM
+  (_script_init), which reloads gstats.save before our native words are bound (a gstats.df redirect through
+  dr-party-action was tried: the rebuild read the own file, and the lockstep run answers every party action 0).
+  At the title after the run: merge_stat adds what went up (total-/wins- counts add, streaks add or reset, perk/trait/
+  best values max, options stay the player's) into the kept file, which goes back. A copy that died mid-run puts the
+  kept file back at its next title. Lobby seats already carry each player's own custom character (perks, traits).
+  Bench: guest with other perks/traits/kills/screenshake-on: 2400/2400 in sync (before: 400-1000 splits from
+  screenshake-on alone: its -500 rumble skips the camera shake's RNG draws); own file back with +7 kills, +1 win and
+  a perk from DRTC_LS_TEST_EARN (TEST ONLY); a leftover dr-own-gstats.save restored at start; 3 players 0 splits.
+
+**Also in 0.6.6** (found by click-driven bench tests after 0.6.5):
 - **Split from opening any menu at the title** (also in 0.6.4 and earlier): closing a script menu (the character
   picker's BACK, RANDOM, REMOVE BOT...) runs pause-scene = `0.1 main-event-pause!`, which sets 0xa11640 to 6. The game
   update (0x435808) skips and counts it down only in a run, so the copy that used a menu skipped its first 6 frames:
