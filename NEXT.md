@@ -1,5 +1,23 @@
 # Where we left off
 
+**2026-12-08: v0.6.7 released** (zip sha256 19bec043443473a5a6b699fb1871aef5d8ec3adc7d0cf9e2cbf3c1ab0dd45244): vote
+fixes from the owner's playtest, and SPECTATING.
+- **Votes showed on a question still typing** (the owner's screenshot: "Do you want to leave thi" with two paint
+  tags under the box): lsvote::shown() read 0x962848/0x96284c/0x962a40, not what the native choice button checks
+  before drawing (_cyoa_btn_choice 0x4329e0: [0xa61478] >= [0xa6147c], !0xa11644, !0xa61830). The ballot opened and
+  drew its tags on hidden buttons. Now the native test: the leave prompt's vote opens at frame 2466 (was 2412,
+  12 frames into typing). A page that starts typing again under an open ballot closes it (fresh vote).
+- **One-button screens (OK, CONTINUE) are no vote**: no paint tags, the first press goes on (no 12-frame wait).
+  Votes stay for real choices (events, locations).
+- **SPECTATING** at the top of a player's own screen while their seat has no survivor and someone else's does
+  (walking screen only, after 30 frames: a room's start leaves a seat empty for one frame). lsspectate in ls_menu.h.
+- TEST ONLY: DRTC_LS_TEST_SCRIPT="frame[,frame]:script" runs script on every copy at that frame end; "!NAME" fires
+  that main event (e.g. !MAIN_EVENT_MISSION_LOCATION_LEAVE).
+- Bench: leave prompt fired twice (2400, 2440): one vote after typing, in sync; 3 players at 40 ms with different
+  unlocks to game over: 10670 checks, 0 splits, spectating on deaths; 4 players at 40 ms to game over: 27145, 0
+  splits, every guest's own file back with the run's kills/heals/deaths; two runs in one session: swapped and restored
+  each time.
+
 **2026-12-08: v0.6.6 released** (zip sha256 b6da3cf6466e91dcc11d53bd68b77acf51e45fb708c7fef04ec61fb46e9befbe): each
 player keeps their own unlocks, plus the two fixes below.
 - **Separate unlocks** (the owner's ask: join with your own custom characters and unlocked traits). gstats.save (perk

@@ -4,8 +4,8 @@
 // copy counts the same votes, rolls the same dice and applies the same winner; nothing extra goes over the network.
 // While a vote is open the native menu doesn't see the pads (no one player decides for the rest).
 // Most votes wins; a tie for the most is settled by a d20 roll-off (the main mod's dice art). A screen with a single
-// choice (OK, CONTINUE) goes on when anyone presses A. Fifteen seconds after the first vote, players who haven't
-// voted are skipped.
+// choice (OK, CONTINUE) is no vote: no paint tags, and it goes on as soon as anyone presses A or clicks it. Fifteen
+// seconds after the first vote, players who haven't voted are skipped.
 namespace lsvote {
 namespace dice=eventvote::dice;namespace paint=eventvote::paint;
 constexpr uint32_t SkipAfter=15*60;                                // frames after the first vote
@@ -24,7 +24,9 @@ static int position(int index){for(int i=0;i<count;i++)if(choices[i].index==inde
 static int position_of(const uint8_t *b){for(int i=0;i<count;i++)if(choices[i].button==b)return i;return -1;}
 static int button(void *ptr,int event);
 // the choices are on screen: the text has finished typing out (what _cyoa_btn_choice checks before drawing them)
-static bool shown(){return *(volatile int*)0x962848>=*(volatile int*)0x96284c&&!*(volatile int*)0xa11644&&!*(volatile int*)0x962a40;}
+// (the same test the native choice button makes before drawing, _cyoa_btn_choice at 0x4329e0: typed >= length, no pause,
+// no text box animating; reading other counters let the tags show on hidden buttons while a question was still typing)
+static bool shown(){return *(volatile int*)0xa61478>=*(volatile int*)0xa6147c&&!*(volatile int*)0xa11644&&!*(volatile int*)0xa61830;}
 
 // the choice buttons on screen, in order (the native cyoa choice handler, or ours once hooked)
 static void scan(){
@@ -169,6 +171,8 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
         if(eventvote::num(0x17a0)){for(int k=0;k<4;k++){last[k]=in[k];in[k]={};}return;} // the game hasn't taken it yet
         close(); // taken: whatever page comes next gets a new vote
     }
+    // a page typing out again while a ballot is open is a new page (the same question asked again): it gets a fresh vote
+    if(id&&!applied&&rd(0xa61478)<rd(0xa6147c)){close();for(int k=0;k<4;k++)picks[k]=-1;log_vote("new page typing: ballot closed");}
     scan();
     if(!count){if(id)close();for(int k=0;k<4;k++)last[k]=in[k];return;}
     if(!id&&!shown()){for(int k=0;k<4;k++)last[k]=in[k];return;} // still typing: A skips the text as usual
@@ -192,7 +196,7 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
         }
     }
     if(winner<0&&count>1)decide(f);
-    if(winner>=0&&!applied&&f-decided_at>=(tie?DiceFrames:MarkFrames)){
+    if(winner>=0&&!applied&&f-decided_at>=(tie?DiceFrames:count>1?MarkFrames:0)){
         auto &num=eventvote::num;
         num(0x13e8)=num(0x13ec);num(0x179c)=winner;num(0x17a4)=winner;num(0x17a0)=1;applied=true;
         char t[80];snprintf(t,sizeof(t),"frame %u: choice %d applied",f,winner);log_vote(t);
@@ -204,7 +208,7 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
 static int button(void *ptr,int event){
     if(event==3&&id)return 0;
     int result=FN(0x4329e0,int,void*,int)(ptr,event);
-    if(event!=7||!id||!shown())return result;
+    if(event!=7||!id||!shown()||count<2)return result; // (one button: no vote to show)
     auto b=static_cast<uint8_t*>(ptr);int choice=*(int*)(b+4);
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     if(dice::roll.id==id&&choice>=0&&choice<8&&dice::roll.rolls[choice]){

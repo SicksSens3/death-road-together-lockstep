@@ -399,6 +399,11 @@ static void seats_frame(uint32_t f){
 }
 static void frame_hook(uint32_t f){
     frame_end(f);if(!over)seats_frame(f);
+    static const char *ts=getenv("DRTC_LS_TEST_SCRIPT"); // TEST ONLY: "frame[,frame...]:script" ("!NAME": that main event), run on every copy at that frame end
+    bool at=false;if(ts&&strchr(ts,':'))for(const char *q=ts;q&&q<strchr(ts,':');q=strchr(q,','),q=q?q+1:nullptr)if(uint32_t(atoi(q))==f)at=true;
+    if(at){char t[160];snprintf(t,sizeof(t),"test: frame %u: script",f);log_line(t);const char *s=strchr(ts,':')+1;
+        if(*s=='!'){eval_local(s+1);int ev=((int(__cdecl*)(void*))uintptr_t(0x425560))((void*)0xa3fb20);((int(__cdecl*)(int))uintptr_t(0x478190))(ev);} // "!NAME": trigger that main event
+        else eval_local(s);}
     static const uint32_t tf=[]{auto s=getenv("DRTC_TEST_RNG_TRACE");return s?uint32_t(atoi(s)):0u;}(); // TEST ONLY
     if(tf){
         lockstep::rng_trace_frame=f+1;lockstep::rng_trace_on=f+2>=tf&&f<=tf;

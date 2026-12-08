@@ -84,6 +84,29 @@ static int pad(lockstep::Pad &mine,uint32_t f){
 static int ls_menu_pad(lockstep::Pad &mine,uint32_t f){return lsmenu::pad(mine,f);}
 // The pointer in the shared run: the game hides the system one and draws its own from mouse events, which lockstep
 // keeps from it (they differ per PC), so ours is drawn here, on this screen only, for 3 s after the mouse moves.
+// SPECTATING (drawing only, this PC): shown at the top while this player has no survivor and someone else still has
+// one (theirs died and no free teammate was left to take over). Only on the walking screen: votes and menus are left clear.
+namespace lsspectate {
+static bool spectating(){
+    using namespace lsnet;
+    if(!active||over||players<2||me<0||me>=players||left_at[me]||state()!=0x4d1400)return false;
+    if(seat_slot(me))return false;
+    for(int k=0;k<players&&k<4;k++)if(k!=me&&!left_at[k]&&seat_slot(k))return true;
+    return false;
+}
+static void draw(){
+    // (held for half a second first: at the start of a room a seat is empty for a frame before its survivor is set)
+    static uint32_t since=UINT32_MAX;static bool was;const uint32_t f=lockstep::clock_state.frame;
+    if(!spectating())since=UINT32_MAX;else if(since==UINT32_MAX||since>f)since=f;
+    bool now=since!=UINT32_MAX&&f-since>=30;
+    if(now!=was){was=now;char t[80];snprintf(t,sizeof(t),"lockstep: frame %u: %s",lockstep::clock_state.frame,now?"spectating":"not spectating");log_line(t);}
+    if(!now)return;
+    uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
+    const float w=FN(0x404e00,float,void)(),u=*(float*)0x4d14ac;
+    lsmenu::text("SPECTATING",w*.5f,16*u,u,1,1,1,.9f);
+    memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
+}
+}
 namespace lspointer {
 static void draw(){
     const auto &m=lsvote::ptr;
