@@ -33,7 +33,9 @@ You don't need to download anything again. When a new version is out, a pulsing 
 
 ## Playing together
 
-1. **The host (player 1) presses INVITE FRIENDS** and invites friends through Steam. Friends accept the Steam invite.
+1. **The host (player 1) presses INVITE FRIENDS.** Then either:
+   - **STEAM FRIENDS**: pick friends from the list. They accept the Steam invite.
+   - **COPY FRIEND CODE**: send the code (`DRT-...`) to friends. They copy it, press **INVITE FRIENDS** (or EXTRA's multiplayer settings) and choose **JOIN WITH FRIEND CODE**. **NEW FRIEND CODE** makes a new one, so old codes stop working.
 2. **Everyone picks their survivor** by clicking their own card.
 3. **Friends press READY UP.** A paint blob in your colour shows on your card when you're ready (P1 gold, P2 purple, P3 cyan, P4 green).
 4. **The host presses START GAME and picks the mode.** Everyone sees which mode it is.
@@ -57,6 +59,7 @@ You don't need to download anything again. When a new version is out, a pulsing 
 ## Known problems
 
 - **Different unlocks can break the run.** If the host and a friend have unlocked different upgrades, perks or traits, the run can go out of sync. A fix is coming (the run will use the host's unlocks; your own custom characters will still work). For now, play with friends who have similar saves.
+- **If a join fails**, the title screen says why for 10 seconds. "Your game files differ from the host's" means something in one game folder is changed or extra (often a leftover from another mod): both players run Steam's *Verify integrity of game files*, remove any extra files, and run the installer again.
 - A friend whose shop upgrades differ from the host's gets an upgrade warning when joining. Accept it to join.
 
 ## Removing it

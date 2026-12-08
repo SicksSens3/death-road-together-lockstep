@@ -1,5 +1,8 @@
 # Where we left off
 
+**2026-12-07: v0.6.1** (zip sha256 be28f4a385e22a00b7293308368dcec94607bc6fd3b863832155dfa792eb1313): friend codes back, a failed join says why
+on screen. Update path 0.6.0 -> 0.6.1 tested. The game-files fingerprint changed: everyone needs 0.6.1.
+
 **2026-12-07: first release, v0.6.0** (from sicks/lockstep-v2, zip sha256 9188366840ff6d63f6a2f2b055bfcbec56834a1d7c67f7287e0ebaf6280e1f52).
 Not yet tested on two real PCs. Known: different unlocks split the run (next fix: the host's unlocks for the run, players'
 own custom characters kept).
