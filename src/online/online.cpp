@@ -425,12 +425,13 @@ static std::vector<uint64_t> removed_guests;
 static bool removed(uint64_t id){return std::find(removed_guests.begin(),removed_guests.end(),id)!=removed_guests.end();}
 static bool grant(uint64_t id){for(auto &g:guests)if(g==id||!g){g=id;return true;}return false;}
 static bool granted(uint64_t id){for(auto g:guests)if(g&&g==id)return true;return false;}
+#include "invite_code.h" // Death Road Together: friend codes
 static bool friend_and_allowed(uint64_t id){
     return p_SteamAPI_ISteamFriends_GetFriendRelationship(friends_api,id)==k_EFriendRelationshipFriend;
 }
 static bool allowed(uint64_t id,bool authenticated){
-    return !removed(id) && access_valid && authenticated && drnet::individual_steam_id(id) && id!=self_id && member(id) && friend_and_allowed(id)
-        && (access.contains(id)||(hosting&&(open_lobby||granted(id)))||(!hosting&&id==approved_host));
+    return !removed(id) && access_valid && authenticated && drnet::individual_steam_id(id) && id!=self_id && member(id) && (friend_and_allowed(id)||invite_code::holds_code(id)||(!hosting&&invite_code::joining[0]&&id==approved_host))
+        && (access.contains(id)||(hosting&&(open_lobby||granted(id)||invite_code::holds_code(id)))||(!hosting&&id==approved_host));
 }
 static bool recovery_expired();
 static bool recovery_lobby;
@@ -484,8 +485,9 @@ static void leave(bool explicit_leave=false){
     memset(guests,0,sizeof(guests));clear_party();owner_from_invite=0;want_open=open_lobby=invite_after_create=false;approved_host=accepted_lobby=0;
     if(listener){sockets->CloseListenSocket(listener);listener=0;}
     if(lobby_id&&matchmaking)p_SteamAPI_ISteamMatchmaking_LeaveLobby(matchmaking,lobby_id);
-    lobby_id=host_id=0;hosting=false;set_status("Lobby closed.");
+    lobby_id=host_id=0;hosting=false;invite_code::reset();set_status("Lobby closed.");
 }
+static void invite_code::leave_for_code(){leave();}
 static bool connection_authorized(const SteamNetConnectionInfo_t &info){
     uint64_t id=info.m_identityRemote.GetSteamID64();
     bool authenticated=!(info.m_nFlags&(k_nSteamNetworkConnectionInfoFlags_Unauthenticated|k_nSteamNetworkConnectionInfoFlags_Unencrypted|k_nSteamNetworkConnectionInfoFlags_LoopbackBuffers));
@@ -733,10 +735,13 @@ static void poll_lobby(){
             leave();set_status("Mod pack ID differs. Install the same mods and online version. No files will be downloaded.");return;
         }
         if(owner_from_invite==lobby_id&&!approved_host&&friend_and_allowed(host_id))approved_host=host_id;
+        if(invite_code::joining[0]&&!approved_host)approved_host=host_id; // (joined with a friend code)
         owner_from_invite=0;
         if((approved_host&&host_id!=approved_host)||!member(self_id)||!allowed(host_id,true)){
             leave();show_invite_status("Host is not allowed.");return;
         }
+        // a friend code: our secret goes into our member data first, and we connect once the host can see it
+        if(invite_code::joining[0]){invite_code::announce();invite_code::connect_at=GetTickCount64()+2000;set_status("Joining with the friend code...");return;}
         reconnect_owner();
     }
 }
@@ -924,6 +929,7 @@ static void bench_host(){
     if(!at)at=GetTickCount64()+6000;
     if(GetTickCount64()<at)return;
     if(stage==0&&!lobby_id&&!pending_call&&!command){command=1;stage=1;log_line("test: creating a lobby");}
+    else if(stage==1&&lobby_id&&hosting&&private_listener_created&&getenv("DRTC_TEST_NO_INVITE")){stage=2;log_line("test: lobby made, no invites (friend code test)");}
     else if(stage==1&&lobby_id&&hosting&&private_listener_created){
         int n=p_SteamAPI_ISteamFriends_GetFriendCount(friends_api,k_EFriendFlagImmediate);
         for(int i=0;i<n;i++){uint64_t id=p_SteamAPI_ISteamFriends_GetFriendByIndex(friends_api,i,k_EFriendFlagImmediate);
@@ -992,6 +998,7 @@ extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
             }
         }
         for(auto &p:peers){bool had=p.connection;poll_messages(p,now);if(had&&!p.connection){if(hosting)push_roster();else if(party_active)lose_host();else leave();}}
+        if(invite_code::connect_at&&GetTickCount64()>=invite_code::connect_at){invite_code::connect_at=0;if(lobby_id&&!hosting&&!peers[0].connection)reconnect_owner();}
         if(command){int action=command;command=0;
             if((action==1||action==3||action==6)&&!lobby_id&&!pending_call){
                 if(!load_access())return;

@@ -365,6 +365,9 @@ static void party_number(void *vm){
         FN(0x424b00,void,void*,int)(vm,enabled);return;
     }
     if(op==51){FN(0x424b00,void,void*,int)(vm,arg>=0&&arg<16?guest_rule(9+arg):0);return;}
+    // friend codes (invite_code.h): 62 copies ours (arg 1: a new code first), 63 joins with the one on the clipboard
+    if(op==62){FN(0x424b00,void,void*,int)(vm,invite_code::copy(arg==1));return;}
+    if(op==63){FN(0x424b00,void,void*,int)(vm,invite_code::join());return;}
     if(op>=35){FN(0x424b00,void,void*,int)(vm,progress_action(op,arg));return;}
     switch(op){
     case 0: result=local_slot();break;
