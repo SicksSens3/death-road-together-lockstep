@@ -36,13 +36,32 @@ static void show(const char *text,float r,float g,float b,unsigned ms){
     snprintf(warn,sizeof(warn),"%s",text);warn_rgb[0]=r;warn_rgb[1]=g;warn_rgb[2]=b;warn_until=GetTickCount64()+ms;
 }
 static void reset(){for(auto &s:ring)s.frame=UINT32_MAX;split_frame=fix_frame=0;fixes=reports=0;fix_wanted=false;warn_until=0;}
-// A memory address on this PC (a pointer): readable memory the process has. Floats and counters almost never are.
+// Readable memory this process has.
 static bool pointer(uint32_t v){
     if(v<0x10000)return false;
     static uintptr_t lo,hi;if(v>=lo&&v<hi)return true;
     MEMORY_BASIC_INFORMATION mi;if(!VirtualQuery((void*)uintptr_t(v),&mi,sizeof(mi)))return false;
     if(mi.State!=MEM_COMMIT||(mi.Protect&(PAGE_NOACCESS|PAGE_GUARD)))return false;
     lo=uintptr_t(mi.BaseAddress);hi=lo+mi.RegionSize;return true;
+}
+// An address that is different on another PC: memory the process allocated (not the game's own image, which is at
+// the same place on every PC, so a pointer into it can be copied as is). Things hold many small counters and flags
+// that happen to be readable addresses too (0x0002005f: an id and a type), so it also has to be 4-aligned, and below
+// 16 MB not a round 64 KB (packed shorts like 0x00380000 are numbers; a heap block address never is that round).
+static bool heap_address(uint32_t v){
+    if(v&3)return false;
+    if(v>=0x400000&&v<0xb00000)return false;
+    if(v<0x1000000&&!(v&0xffff))return false;
+    return pointer(v);
+}
+// The game's static memory (.bss: 0x50c000-0xa4125c), in 4 KB pages: a correction carries the host's page hashes and
+// the guest names the pages that differ in split-report.txt (where a split is, beyond the things)
+constexpr uint32_t BssStart=0x50c000,BssPages=(0x53525c+0xfff)/0x1000;
+static uint64_t page_hash(uint32_t page){
+    uint32_t a=BssStart+page*0x1000,end=std::min<uint32_t>(a+0x1000,BssStart+0x53525c);
+    uint64_t h=1469598103934665603ull;
+    for(const uint32_t *w=(const uint32_t*)uintptr_t(a),*e=(const uint32_t*)uintptr_t(end);w<e;w++){h^=*w;h*=1099511628211ull;}
+    return h;
 }
 // end of frame f, every copy: keep this frame's things
 static void take(uint32_t f){
@@ -51,6 +70,19 @@ static void take(uint32_t f){
         auto t=(uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);if(!tid)continue;
         float x;memcpy(&x,t+0x2c,4);x+=.01f;memcpy(t+0x2c,&x,4);
         char m[96];snprintf(m,sizeof(m),"lockstep sync: test nudge: thing %u moved at frame %u",id,f);log_line(m);break;
+    }
+    // TEST ONLY: DRTC_TEST_EXTRA=frame gives this copy an extra thing (a copy of the last live non-player one in a free
+    // slot); DRTC_TEST_DROP=frame frees the last live non-player thing on this copy
+    static uint32_t extra_at=getenv("DRTC_TEST_EXTRA")?uint32_t(atoi(getenv("DRTC_TEST_EXTRA"))):0,drop_at=getenv("DRTC_TEST_DROP")?uint32_t(atoi(getenv("DRTC_TEST_DROP"))):0;
+    if((extra_at&&f==extra_at)||(drop_at&&f==drop_at)){
+        uint8_t *last=nullptr;unsigned last_id=0,free_id=0;
+        for(unsigned id=1;id<lockstep::ThingCount;id++){auto t=(uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint32_t w0;memcpy(&w0,t,4);
+            if(!w0){if(!free_id)free_id=id;continue;}
+            bool pl=false;for(int k=0;k<4;k++)if(*(uint8_t**)uintptr_t(0x9e20e8+4*k)==t)pl=true;if(!pl){last=t;last_id=id;}}
+        char m[120];
+        if(last&&f==drop_at){memset(last,0,lockstep::ThingSize);snprintf(m,sizeof(m),"lockstep sync: test drop: thing %u freed at frame %u",last_id,f);log_line(m);}
+        if(last&&free_id&&f==extra_at){auto t=(uint8_t*)(lockstep::Things+free_id*lockstep::ThingSize);memcpy(t,last,lockstep::ThingSize);uint16_t i16=uint16_t(free_id);memcpy(t,&i16,2);
+            snprintf(m,sizeof(m),"lockstep sync: test extra: thing %u copied into slot %u at frame %u",last_id,free_id,f);log_line(m);}
     }
     Snap &s=ring[f&63];s.frame=f;s.rng=*(volatile uint32_t*)lockstep::RngState;
     s.grng[0]=*(volatile uint32_t*)0x9d6280;s.grng[1]=*(volatile uint32_t*)0x9d6284;
@@ -61,7 +93,8 @@ static void take(uint32_t f){
     }
 }
 // A frame's things as one message: 'L','S',kind, frame, rng, grng[2], x87 word seen, fixes, cpu[48], count, then per
-// thing: id, which dwords are addresses on the sender (a bit each), ThingSize bytes. Sent in pieces of 1000 bytes
+// thing: id, which dwords are allocated addresses on the sender (a bit each), ThingSize bytes; a correction then has
+// the number of .bss pages and their hashes. Sent in pieces of 1000 bytes
 // ('L','S',PieceOp, part, parts, bytes), like the run save: the test bench's network takes at most 2 KB a message.
 constexpr uint8_t SplitOp=11,ReportOp=12,PieceOp=13,FixOp=14;
 constexpr unsigned Dwords=lockstep::ThingSize/4,MaskBytes=(Dwords+7)/8,Per=2+MaskBytes+lockstep::ThingSize;
@@ -70,7 +103,8 @@ static std::vector<uint8_t> pieces;static uint16_t pieces_next;
 static std::vector<uint8_t> fix_data;static uint32_t fix_ready=UINT32_MAX; // guest: the correction that came, for this frame
 static void send_snap(int to_peer,uint32_t f,uint8_t kind){ // to_peer -1: every guest
     Snap &s=ring[f&63];if(s.frame!=f)return;
-    std::vector<uint8_t> m(Head+s.ids.size()*Per);
+    const bool pages=kind==FixOp;
+    std::vector<uint8_t> m(Head+s.ids.size()*Per+(pages?2+BssPages*8:0));
     uint8_t *b=m.data();b[0]='L';b[1]='S';b[2]=kind;size_t o=3;
     auto put=[&](const void *p,size_t n){memcpy(b+o,p,n);o+=n;};
     put(&f,4);put(&s.rng,4);put(s.grng,8);put(&lockstep::fpu_seen,2);put(&lockstep::fpu_fixes,4);
@@ -78,9 +112,10 @@ static void send_snap(int to_peer,uint32_t f,uint8_t kind){ // to_peer -1: every
     uint16_t n=uint16_t(s.ids.size());put(&n,2);
     for(size_t i=0;i<s.ids.size();i++){
         const uint8_t *t=&s.data[i*lockstep::ThingSize];uint8_t mask[MaskBytes]{};
-        for(unsigned d=0;d<Dwords;d++){uint32_t v;memcpy(&v,t+d*4,4);if(pointer(v))mask[d/8]|=uint8_t(1u<<(d%8));}
+        for(unsigned d=0;d<Dwords;d++){uint32_t v;memcpy(&v,t+d*4,4);if(heap_address(v))mask[d/8]|=uint8_t(1u<<(d%8));}
         put(&s.ids[i],2);put(mask,MaskBytes);put(t,lockstep::ThingSize);
     }
+    if(pages){uint16_t np=BssPages;put(&np,2);for(uint32_t pg=0;pg<BssPages;pg++){uint64_t h=page_hash(pg);put(&h,8);}} // (now: the correction's frame)
     const size_t piece=1000,parts=(m.size()+piece-1)/piece;
     for(size_t p=0;p<parts;p++){
         size_t len=std::min(piece,m.size()-p*piece);uint8_t c2[7+1000]={'L','S',PieceOp};
@@ -88,13 +123,16 @@ static void send_snap(int to_peer,uint32_t f,uint8_t kind){ // to_peer -1: every
         if(to_peer<0)lsnet::send_to_guests(c2,7+len);else lsnet::send_raw(peers[to_peer],c2,7+len);
     }
 }
-struct Parsed{uint32_t f,rng,grng[2],fixes;uint16_t cw,count;char cpu[49];const uint8_t *things;};
+struct Parsed{uint32_t f,rng,grng[2],fixes;uint16_t cw,count;char cpu[49];const uint8_t *things;const uint8_t *pages=nullptr;uint16_t page_count=0;};
 static bool parse(const uint8_t *b,size_t n,Parsed &p){
     if(n<Head)return false;
     size_t o=3;auto get=[&](void *q,size_t len){memcpy(q,b+o,len);o+=len;};
     memset(p.cpu,0,sizeof(p.cpu));
     get(&p.f,4);get(&p.rng,4);get(p.grng,8);get(&p.cw,2);get(&p.fixes,4);get(p.cpu,48);get(&p.count,2);
-    p.things=b+Head;return n==Head+size_t(p.count)*Per;
+    p.things=b+Head;size_t end=Head+size_t(p.count)*Per;
+    if(n==end)return true;
+    if(n<end+2)return false;
+    memcpy(&p.page_count,b+end,2);p.pages=b+end+2;return n==end+2+size_t(p.page_count)*8;
 }
 static bool masked(const uint8_t *mask,unsigned d){return mask[d/8]>>(d%8)&1;}
 static void write_report(const uint8_t *b,size_t n){
@@ -117,7 +155,7 @@ static void write_report(const uint8_t *b,size_t n){
         seen[j]=true;const uint8_t *mb=&s.data[j*lockstep::ThingSize];
         char d[260];int k=0,fields=0;
         for(unsigned w=0;w<Dwords;w++){
-            uint32_t a,c;memcpy(&a,mb+w*4,4);memcpy(&c,tb+w*4,4);if(a==c||masked(mask,w)||pointer(a))continue;
+            uint32_t a,c;memcpy(&a,mb+w*4,4);memcpy(&c,tb+w*4,4);if(a==c||masked(mask,w)||heap_address(a))continue;
             fields++;if(fields>8||k>200)continue;
             float fa,fc;memcpy(&fa,&a,4);memcpy(&fc,&c,4);
             k+=snprintf(d+k,sizeof(d)-k," +%03x %08x/%08x",w*4,a,c);
@@ -132,30 +170,78 @@ static void write_report(const uint8_t *b,size_t n){
     line("lockstep split: %u things differ",differ);
     if(out)fclose(out);
 }
-// guest, at the marked frame: copy in the host's values
+// a player's survivor (never added or removed by a correction: the game's player slots point at them)
+static bool player_thing(const uint8_t *t){for(int k=0;k<4;k++)if(*(const uint8_t* const*)uintptr_t(0x9e20e8+4*k)==t)return true;return false;}
+// guest, at the marked frame: make our things the host's. Allocated addresses differ per PC: one the host has is
+// turned into ours through the things we both have (the same field holding it on both sides); a thing only the host
+// has is made only if every address in it can be turned into ours. A thing only we have is freed the way the game
+// frees one (the whole record zeroed), which also keeps the next new things in the same slots on every PC.
 static void apply_fix(){
     Parsed p;if(!parse(fix_data.data(),fix_data.size(),p))return;
+    // (first, which .bss pages differ: our memory as it is now, before the correction, at the same frame as theirs)
+    unsigned page_diffs=0;char pages_text[300];int pk=0;pages_text[0]=0;
+    if(p.pages&&p.page_count==BssPages)for(uint32_t pg=0;pg<BssPages;pg++){
+        uint64_t theirs;memcpy(&theirs,p.pages+pg*8,8);if(theirs==page_hash(pg))continue;
+        page_diffs++;if(pk<260)pk+=snprintf(pages_text+pk,sizeof(pages_text)-pk," %06x",BssStart+pg*0x1000);
+    }
     *(volatile uint32_t*)lockstep::RngState=p.rng;*(volatile uint32_t*)0x9d6280=p.grng[0];*(volatile uint32_t*)0x9d6284=p.grng[1];
-    unsigned changed=0,values=0,missing=0;std::vector<bool> host_has(lockstep::ThingCount);
+    std::vector<std::pair<uint32_t,uint32_t>> map; // host address -> ours
+    auto ours=[&](uint32_t h,uint32_t &out){if(!h){out=0;return true;}for(auto &m:map)if(m.first==h){out=m.second;return true;}return false;};
+    std::vector<bool> host_has(lockstep::ThingCount);
     for(unsigned i=0;i<p.count;i++){
         const uint8_t *e=p.things+i*Per;uint16_t id;memcpy(&id,e,2);if(id==0||id>=lockstep::ThingCount)continue;
         host_has[id]=true;const uint8_t *mask=e+2,*tb=e+2+MaskBytes;
+        auto t=(const uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);if(!tid)continue;
+        for(unsigned w=0;w<Dwords;w++){
+            uint32_t a,c,known;memcpy(&a,t+w*4,4);memcpy(&c,tb+w*4,4);
+            if(masked(mask,w)&&heap_address(a)&&!ours(c,known))map.push_back({c,a});
+        }
+    }
+    unsigned changed=0,values=0,kept=0,made=0,unmade=0,freed=0;
+    for(unsigned i=0;i<p.count;i++){
+        const uint8_t *e=p.things+i*Per;uint16_t id;memcpy(&id,e,2);if(id==0||id>=lockstep::ThingCount)continue;
+        const uint8_t *mask=e+2,*tb=e+2+MaskBytes;
         auto t=(uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);
-        if(!tid){missing++;continue;} // (only the host has it: can't be made from here)
+        if(!tid){ // only the host has it: make it, if every address in it is one we know
+            uint8_t rec[lockstep::ThingSize];memcpy(rec,tb,sizeof(rec));bool ok=true;
+            for(unsigned w=0;w<Dwords&&ok;w++)if(masked(mask,w)){uint32_t c,o;memcpy(&c,tb+w*4,4);if(ours(c,o))memcpy(rec+w*4,&o,4);else ok=false;}
+            if(ok){memcpy(t,rec,sizeof(rec));made++;}else unmade++;
+            continue;
+        }
         bool any=false;
         for(unsigned w=0;w<Dwords;w++){
-            uint32_t a,c;memcpy(&a,t+w*4,4);memcpy(&c,tb+w*4,4);
-            if(a==c||masked(mask,w)||pointer(a))continue;
+            uint32_t a,c;memcpy(&a,t+w*4,4);memcpy(&c,tb+w*4,4);if(a==c)continue;
+            if(masked(mask,w)||heap_address(a)){ // an allocated address on either side: theirs turned into ours, or ours kept
+                uint32_t o;if(masked(mask,w)&&ours(c,o)&&heap_address(o)){if(o!=a){memcpy(t+w*4,&o,4);values++;any=true;}}else kept++;
+                continue;
+            }
             memcpy(t+w*4,&c,4);values++;any=true;
         }
         if(any)changed++;
     }
-    unsigned extra=0;for(unsigned id=1;id<lockstep::ThingCount;id++){auto t=(const uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);if(tid&&!host_has[id])extra++;}
-    char t[200];snprintf(t,sizeof(t),"lockstep sync: frame %u: corrected from the host: %u values in %u things (only the host has %u, only I have %u)",p.f,values,changed,missing,extra);log_line(t);
+    for(unsigned id=1;id<lockstep::ThingCount;id++){
+        auto t=(uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);
+        if(tid&&!host_has[id]&&!player_thing(t)){memset(t,0,lockstep::ThingSize);freed++;}
+    }
+    char t[260];snprintf(t,sizeof(t),"lockstep sync: frame %u: corrected from the host: %u values in %u things (%u allocated addresses kept), %u made, %u freed, %u only the host has that couldn't be made",
+        p.f,values,changed,kept,made,freed,unmade);log_line(t);
+    if(page_diffs){
+        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\..\split-report.txt",config_dir);
+        char m[420];snprintf(m,sizeof(m),"lockstep split: frame %u: %u pages of the game's memory differ from the host's (before the correction):%s",p.f,page_diffs,pages_text);log_line(m);
+        if(FILE *out=fopen(path,"ab")){fprintf(out,"%s\r\n",m);fclose(out);}
+    }
+}
+// TEST ONLY (DRTC_TEST_BSS_DUMP=1): the game's .bss as it is now, to profile_n/.../bss_<frame>.bin
+static void dump_bss(uint32_t f){
+    static const bool on=getenv("DRTC_TEST_BSS_DUMP")!=nullptr;if(!on)return;
+    char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\bss_%u.bin",save_dir,f);
+    if(FILE *o=fopen(path,"wb")){fwrite((const void*)uintptr_t(BssStart),1,0x53525c,o);fclose(o);}
 }
 // end of frame f, every copy, after take(f): the correction, if the host marked this frame
 static void fix_point(uint32_t f,bool marked){
+    if(static const uint32_t every=getenv("DRTC_TEST_BSS_EVERY")?uint32_t(atoi(getenv("DRTC_TEST_BSS_EVERY"))):0;every&&f%every==0)dump_bss(f);
     if(!marked)return;
+    dump_bss(f);
     if(hosting){send_snap(-1,f,FixOp);fixes++;split_frame=0;}
     else{
         uint64_t start=GetTickCount64();

@@ -1,5 +1,37 @@
 # Where we left off
 
+**2026-12-08 (not released): the real two-PC splits found and fixed.** Two test copies given the owner's own
+custchars.save and settings_v5.data split (frame 1 and frame 354); cheevos.save and gstats.save didn't. Three causes,
+each found by bisecting the files and an RNG-caller trace (DRTC_TEST_RNG_TRACE=frame logs every game-thread RNG draw
+with the code addresses on the stack, both copies, into rng_trace.txt):
+- **Custom characters.** game-start.df's finalize-setup does `savechar#-list shuffles to familiar-stack` and road
+  events recruit from it, so a different custom list drew different numbers from frame 1. Now the host sends its
+  custchars.save before GO (op CustChunk=20); every copy, the host too, snapshots its custom table (0xa116b4, 256 x
+  0x2e0), loads that text into memory through a temp file (`filesave{ !!sel_custchars !!clear_custchars ...
+  $load-savefile !!sel_gamechars }`), with main-event-do-save-custchars set to noop; when the run is over the table
+  is copied back byte for byte and the save event put back. Nobody's custchars.save is written (bench: unchanged).
+- **The window size** (settings_v5.data is the 0x724-byte image of 0xa10380: +4 music, +8 sound, +0x10/0x14 window,
+  +0x18 Fast Text, +0x1c Grain, +0x20 Scratch, +0x48 Glitch). The game picks its zoom and view from the window
+  (0x472330; window 0x4d112c/0x4d1128, view 0x86c940 w / 0x86c93c h, scale 0x4d14ac): 1280x720 -> 640x360 at 2x,
+  960x540 -> 480x270, 1920x1080 -> 480x270 at 4x, 2560x1440 -> 640x360 at 4x. The update spawns from the tiles in
+  view (0x44cf50 -> 0x4c3710 for each tile in view), so different monitors = different zombies. **Display lock**
+  (lockstep.h): from start_clock until the run is over the game's window is 1280x720 on every copy (view 640x360);
+  glViewport/glScissor (OPENGL32 imports; the game draws straight to the window, no FBOs) are scaled into the real
+  window, black bars around; the window's resize events (5, 6) are kept from the game and their size remembered;
+  the options save (0x474f20, calls at 0x474f46/0x474f69) stores the real size, never 1280x720; our mouse reads are
+  mapped (lockstep::to_locked). Bench: 1280x720 vs 960x540, 1100x400 vs 600x640 mid-run: same picture, 0 splits.
+- **Scratch** (the film effect, 0x477b10) is run from the game's update and draws from the game's RNG (only when the
+  option is on). Both calls (0x4576dd, 0x458202) now give it its own RNG state in lockstep. Fast Text, volumes, Grain
+  and Glitch don't split (bench).
+Bench after the fixes, the owner's files on the guest: 2 players at 60 ms ping + 15 ms jitter + 1% loss, a whole run
+to game over (4462 frames) with 0 splits, delay 5, no waits; 3 players 4800 frames 0 splits; mouse votes same frame
+everywhere; two runs back to back (lock and custom characters on/off each time); injected faults (NUDGE 1500, DROP
+2000, EXTRA 3000) each corrected once and then in sync (EXTRA at 3000 never converged before).
+Also in this batch: jitter-aware input delay (second-worst of the last 24 pings), the guest's own-movement prediction
+refit (mean error 0.76 -> 0.24 px), corrections that copy heap-free values only and make/free things, page hashes
+in the fix message (split-report.txt says which pages of the game's memory differed). Not done: rollback (the game
+can't save and restore its whole state cheaply; lockstep with the causes fixed should not need it).
+
 **2026-12-08: v0.6.3 released** (zip sha256 1dbc35cd581cd9a5e0465468ce8bfde1e0495eb596ae5e881f6ce8d7d3bd0ef6): mouse in the run's menus, Steam's invite window, steadier maths, split checks. Next: a real two-PC run; if it splits, their split-report.txt.
 - Mouse (src/online/ls_vote.h, ls_menu.h): the pointer goes into our pad (bits 24-29 the game button under it, bit 30 a
   click), so every copy applies it at the same frame. Votes: hover moves your cursor, click votes. Other game buttons

@@ -19,7 +19,7 @@ namespace lsnet {
 constexpr uint32_t Delay=3,MaxDelay=15,Window=24;
 static uint32_t delay=Delay,sent_to,applied;
 static uint32_t start_delay; // the delay a run starts with (GO carries it, so every copy starts the same) // sent_to: the last frame our pad is in; applied: the last frame applied
-enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10};
+enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20}; // (11-14: ls_sync.h)
 // the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
 // the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
 static uint8_t ready_mask,count_left;static uint64_t count_from;
@@ -56,6 +56,12 @@ struct Slot{lockstep::Pad pad[4];uint8_t have=0;uint32_t frame=0;};
 static Slot ring[256];
 static bool active,armed_start;static int me=-1,players=0;
 static uint8_t save_buf[2][262144];static uint32_t save_len[2];
+// The run's custom characters. At the start of a run the game shuffles the saved custom characters into the pool of
+// familiar people met on the road (game-start.df: savechar#-list shuffles to familiar-stack), and the road events
+// recruit from that pool: a copy with other custom characters drew other numbers from the first frame on. The host
+// sends its custchars.save before GO; every copy (the host too) loads that list into its game's memory for the run
+// (the custom character table is put back byte for byte afterwards; nothing is written to anyone's custchars.save).
+static uint8_t cust_buf[131072];static uint32_t cust_len;static bool cust_have;
 static uint64_t host_hash[64];static uint32_t host_hash_frame[64];static uint64_t guest_hash[4][64];static uint32_t guest_hash_frame[4][64];
 static lockstep::Bot bot;static bool use_bot;
 static unsigned matched,mismatched;
@@ -75,6 +81,16 @@ static void send_raw(Peer &p,const uint8_t *data,size_t n,bool reliable=true){
     sockets->SendMessageToConnection(p.connection,data,uint32_t(n),reliable?k_nSteamNetworkingSend_ReliableNoNagle:k_nSteamNetworkingSend_UnreliableNoNagle,nullptr);
 }
 static void send_to_guests(const uint8_t *data,size_t n,int except=-1,bool reliable=true){for(int i=0;i<3;i++)if(i!=except&&peers[i].connection)send_raw(peers[i],data,n,reliable);}
+static void send_customs(){ // host, before GO
+    char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\custchars.save",save_dir);
+    cust_len=0;if(FILE *f=fopen(path,"rb")){cust_len=uint32_t(fread(cust_buf,1,sizeof(cust_buf),f));if(fgetc(f)!=EOF)cust_len=0;fclose(f);}
+    cust_have=true;
+    uint32_t off=0;do{
+        uint32_t len=std::min<uint32_t>(1000,cust_len-off);uint8_t m[1012]={'L','S',CustChunk,0};
+        memcpy(m+4,&off,4);memcpy(m+8,&cust_len,4);memcpy(m+12,cust_buf+off,len);send_to_guests(m,12+len);off+=len;
+    }while(off<cust_len);
+    char t[96];snprintf(t,sizeof(t),"lockstep net: sent the run's custom characters (%u bytes)",cust_len);log_line(t);
+}
 static void send_up(const uint8_t *data,size_t n,bool reliable=true){if(hosting)send_to_guests(data,n,-1,reliable);else send_raw(peers[0],data,n,reliable);}
 // Our pads for the last Window frames up to sent_to, in one unreliable message ('L','S',Input,player,first frame,
 // count, then 16 bytes a pad). Every frame sends the window again, so a lost message costs nothing; while a copy waits
@@ -89,6 +105,14 @@ static void send_window(bool reliable=false){
 }
 static double now_ms(){LARGE_INTEGER c,fq;QueryPerformanceCounter(&c);QueryPerformanceFrequency(&fq);return double(c.QuadPart)*1000.0/double(fq.QuadPart);}
 static double rtt[4]; // host: each guest's round trip (ms, smoothed)
+// host: each guest's last 24 round trips (6 s): the delay follows the second worst, so a connection that jumps
+// around gets the frames it needs (fewer waits), while one freak spike doesn't add delay
+constexpr int Samples=24;static double rtt_seen[4][Samples];static int rtt_count[4];
+static double rough_rtt(int k){
+    int n=std::min(rtt_count[k],Samples);if(!n)return rtt[k];
+    double a=0,b=0;for(int i=0;i<n;i++){double r=rtt_seen[k][i];if(r>a){b=a;a=r;}else if(r>b)b=r;}
+    return n>1?b:a;
+}
 static void compare(int k,uint32_t f){ // host: player k's hash for frame f against ours, once both are in (every frame)
     unsigned i=f&63;
     if(host_hash_frame[i]!=f||guest_hash_frame[k][i]!=f)return;
@@ -119,7 +143,7 @@ static void receive(int from,const uint8_t *b,size_t n){
     case Pong:{
         if(!hosting||n!=11||from<0||from>2)return;
         double sent;memcpy(&sent,b+3,8);double r=now_ms()-sent;if(r<0||r>5000)return;
-        rtt[from+1]=rtt[from+1]?rtt[from+1]*.8+r*.2:r;break;}
+        rtt[from+1]=rtt[from+1]?rtt[from+1]*.8+r*.2:r;rtt_seen[from+1][rtt_count[from+1]++%Samples]=r;break;}
     case SetDelay:{
         if(hosting||n!=4||b[3]<1||b[3]>MaxDelay)return;
         if(delay!=b[3]){char t[96];snprintf(t,sizeof(t),"lockstep net: input delay %u -> %u frames (from the host)",delay,b[3]);log_line(t);}
@@ -129,6 +153,12 @@ static void receive(int from,const uint8_t *b,size_t n){
         uint8_t file=b[3];uint32_t off,total;memcpy(&off,b+4,4);memcpy(&total,b+8,4);
         if(file>1||total>sizeof(save_buf[0])||off+(n-12)>total)return;
         memcpy(save_buf[file]+off,b+12,n-12);save_len[file]=total;break;}
+    case CustChunk:{
+        if(hosting||n<12)return;
+        uint32_t off,total;memcpy(&off,b+4,4);memcpy(&total,b+8,4);
+        if(total>sizeof(cust_buf)||off+(n-12)>total)return;
+        if(off==0)cust_have=false;
+        memcpy(cust_buf+off,b+12,n-12);cust_len=total;if(off+(n-12)==total)cust_have=true;break;}
     case Go:{
         if(hosting||n!=8)return;
         players=b[3];for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
@@ -175,7 +205,7 @@ static double waited_ms;static unsigned hitches; // hitches: frames that waited 
 static int fixed_delay(){static const int fixed=getenv("DRTC_LS_DELAY")?atoi(getenv("DRTC_LS_DELAY")):0;return fixed;}
 static uint32_t want_delay(int n){ // the delay the measured round trips ask for, with n players
     if(fixed_delay()>0)return uint32_t(std::clamp(fixed_delay(),1,int(MaxDelay)));
-    double a=0,b=0;for(int k=1;k<n&&k<4;k++){double r=rtt[k];if(r>a){b=a;a=r;}else if(r>b)b=r;}
+    double a=0,b=0;for(int k=1;k<n&&k<4;k++){double r=rough_rtt(k);if(r>a){b=a;a=r;}else if(r>b)b=r;}
     double one_way=n>2?(a+b)*.5:a*.5;
     return std::clamp<uint32_t>(uint32_t(std::ceil(one_way/16.667))+1,2,MaxDelay);
 }
@@ -192,7 +222,7 @@ static void tune_delay(uint32_t f){
         else{lower=0;return;}
     }
     if(want==delay)return;
-    char t[140];snprintf(t,sizeof(t),"lockstep net: frame %u: input delay %u -> %u frames (round trips %.0f %.0f %.0f ms)",f,delay,want,rtt[1],rtt[2],rtt[3]);log_line(t);
+    char t[220];snprintf(t,sizeof(t),"lockstep net: frame %u: input delay %u -> %u frames (round trips %.0f %.0f %.0f ms, worst-but-one %.0f %.0f %.0f ms)",f,delay,want,rtt[1],rtt[2],rtt[3],rough_rtt(1),rough_rtt(2),rough_rtt(3));log_line(t);
     delay=want;uint8_t m[4]={'L','S',SetDelay,uint8_t(want)};send_to_guests(m,4);
 }
 // end of frame f (inside SwapWindow): send our pad for f+1+delay, wait for everyone's pads for f+1, apply them
@@ -292,6 +322,7 @@ static bool host_start(const char *folder,int slot){
             memcpy(m+4,&off,4);memcpy(m+8,&save_len[file],4);memcpy(m+12,save_buf[file]+off,len);send_to_guests(m,12+len);
         }
     }
+    send_customs();
     start_delay=Delay;uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),0};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent the run (%u+%u bytes) and GO to %d guests",save_len[0],save_len[1],connected);log_line(t);
     armed_start=true;start_new=false;return true;
@@ -303,6 +334,7 @@ static void host_start_new(){
     int connected=0;for(int i=0;i<3;i++)if(peers[i].connection&&seats[i+1].id)connected++;
     players=1+connected;me=0;load_slot=SharedSlot;
     start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
+    send_customs();
     uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),0};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
     armed_start=true;start_new=true;
@@ -329,7 +361,18 @@ static void seats_frame(uint32_t f){
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d takes character %d (%s)",f,k+1,c,seat_slot(k)?"ok":"failed");log_line(t);
     }
 }
-static void frame_hook(uint32_t f){frame_end(f);if(!over)seats_frame(f);}
+static void frame_hook(uint32_t f){
+    frame_end(f);if(!over)seats_frame(f);
+    static const uint32_t tf=[]{auto s=getenv("DRTC_TEST_RNG_TRACE");return s?uint32_t(atoi(s)):0u;}(); // TEST ONLY
+    if(tf){
+        lockstep::rng_trace_frame=f+1;lockstep::rng_trace_on=f+2>=tf&&f<=tf;
+        if(f==tf+2&&lockstep::rng_trace_len){
+            char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\rng_trace.txt",save_dir);
+            if(FILE *o=fopen(path,"wb")){fwrite(lockstep::rng_trace_buf,1,lockstep::rng_trace_len,o);fclose(o);}
+            lockstep::rng_trace_len=0;
+        }
+    }
+}
 }
 namespace lsnet{static bool loading;}
 // The lobby (the owner's design): guests press READY UP (a paint blob in their colour shows on their card), the host
@@ -412,8 +455,30 @@ static void lobby_tick(){
 // DRTC_LS_NET_PLAYERS (default 2) are connected; the run save from DRTC_LS_FIXTURE or the profile); every copy loads
 // the run when the start arrives, and the sync in the load handler starts the clock and the input stream.
 static uint64_t lsnet_watch;
+static uint8_t cust_saved[256*0x2e0];static bool cust_swapped; // (the game's custom character table, 0xa116b4)
+static void use_run_customs(){
+    if(!lsnet::cust_have){log_line("lockstep net: no custom characters from the host; this copy keeps its own (it may split)");return;}
+    uint8_t *table=(uint8_t*)uintptr_t(0xa116b4);
+    if(!cust_swapped){memcpy(cust_saved,table,sizeof(cust_saved));cust_swapped=true;}
+    if(!((void*(__cdecl*)(void*,const char*))uintptr_t(0x4252c0))((void*)0xa3fb20,"dr-ls-cc-save"))eval_local("0 value dr-ls-cc-save");
+    eval_local("' main-event-do-save-custchars >body @ to dr-ls-cc-save ' noop to main-event-do-save-custchars"); // no saves meanwhile
+    char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\dr-run-custchars.tmp",save_dir);
+    if(FILE *f=fopen(path,"wb")){fwrite(lsnet::cust_buf,1,lsnet::cust_len,f);fclose(f);}
+    eval_local("filesave{ !!sel_custchars !!clear_custchars savename-prefix \"dr-run-custchars.tmp\" .. $load-savefile !!sel_gamechars }");
+    DeleteFileA(path);
+    int count=0;for(int i=0;i<256;i++)if(table[i*0x2e0+28])count++;
+    char t[120];snprintf(t,sizeof(t),"lockstep net: the run uses the host's custom characters (%u bytes, %d in the table)",lsnet::cust_len,count);log_line(t);
+}
+static void restore_customs(){
+    if(!cust_swapped)return;
+    memcpy((void*)uintptr_t(0xa116b4),cust_saved,sizeof(cust_saved));cust_swapped=false;
+    eval_local("dr-ls-cc-save to main-event-do-save-custchars");
+    int count=0;for(int i=0;i<256;i++)if(cust_saved[i*0x2e0+28])count++;
+    char t[96];snprintf(t,sizeof(t),"lockstep net: this copy's own custom characters are back (%d in the table)",count);log_line(t);
+}
 static void ls_net_tick(){
     lsnet::lobby_tick();
+    if(cust_swapped&&(lsnet::over||(!lsnet::active&&!lsnet::loading&&!lsnet::armed_start)))restore_customs();
     static const char *at=getenv("DRTC_LS_NET_START");static uint64_t first;static bool sent;
     if(at&&hosting&&lobby_id&&!sent){
         uint64_t now=GetTickCount64();if(!first)first=now;
@@ -427,6 +492,7 @@ static void ls_net_tick(){
     if(lsnet::active&&lsnet::over&&at_title()){lsnet::active=false;ls_overlay=nullptr;log_line("lockstep net: the shared run is closed; back in the lobby");}
     if(lsnet::armed_start){
         lsnet::armed_start=false;lsnet::loading=true;
+        use_run_customs(); // (before the run starts: the game shuffles them into the run's pool at its start)
         char slot[24];snprintf(slot,sizeof(slot),"%d saveslot!",lsnet::load_slot);
         ls_sync_armed=true;ls_sync_new=lsnet::start_new;lockstep::init_pin=ls_init_pin;ls_bind_sync();
         ((void (__cdecl *)(const char*))(uintptr_t)0x48fb60)(slot);
@@ -462,13 +528,34 @@ static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install(
 // room is drawn it is swapped for this player's own camera on their survivor, and put back right after. Every human
 // is always in the same room, so only the position inside it differs.
 // Latency hiding: our pads take effect `delay` frames after they are pressed, so our survivor is drawn where those
-// pads (already sent, not applied yet) will take it; how far a pad moves it each frame is learned from the game
-// (per axis, so the direction and speed are the game's own). Only the drawing moves: the real position is put back
-// right after, so nothing in the simulation sees it. DRTC_LS_NO_PREDICT=1 turns it off.
+// pads (already sent, not applied yet) will take it. The game's walking has momentum: each frame the speed moves part
+// of the way to where the stick points (v += a*stick - b*v; measured: b about 0.1, top speed a/b about 0.9 a frame,
+// and a stick change shows in the position 2 frames on, which is the pads up to `applied`). a and b are learned from
+// how our survivor really moves (injuries, characters, loads), and the pads not applied yet are stepped through the
+// same rule from the current speed. A wall we're pushing into isn't predicted through, and the drawn lead eases to
+// each new guess, so a wrong guess (a zombie in the way) fades instead of snapping. Only the drawing moves: the real
+// position is put back right after, so nothing in the simulation sees it. DRTC_LS_NO_PREDICT=1 turns it off.
 namespace lsview {
 static float x,y;static bool have;static float saved[9];static bool swapped;
-static uint8_t *moved;static float real[2];
-static float gain[2];static float last_pos[2];static uint32_t last_frame;static uint8_t *last_thing;
+static uint8_t *moved;static float real[2];static uint32_t logged_frame;
+static float last_pos[2],vel[2],lead[2],shown_lead[2];static bool have_vel,blocked[2];static uint32_t last_frame;static uint8_t *last_thing;
+// the momentum rule, fitted by least squares over the recent frames (older ones count less and less)
+static double fs[5];static float ka=.09f,kb=.1f;
+// walls we've stopped against lately (in this room, for 10 s): the drawing doesn't run past them
+struct Wall{int axis;float side,at,across;uint64_t until;};static Wall walls[8];static int wall_next;static uint8_t wall_room;
+static void remember_wall(int a,float side,const float p[2]){
+    uint64_t now=GetTickCount64();
+    for(auto &w:walls)if(w.until>now&&w.axis==a&&w.side==side&&std::fabs(w.at-p[a])<.5f&&std::fabs(w.across-p[1-a])<4.f){w.at=p[a];w.across=p[1-a];w.until=now+10000;return;}
+    walls[wall_next++%8]={a,side,p[a],p[1-a],now+10000};
+}
+static void stop_at_walls(const float p[2],float l[2]){
+    uint64_t now=GetTickCount64();
+    for(const auto &w:walls){
+        if(w.until<=now)continue;int a=w.axis;
+        if(std::fabs(p[1-a]+l[1-a]-w.across)>6.f||(l[a]>0?1.f:-1.f)!=w.side||w.side*(w.at-p[a])<-.5f)continue;
+        if(w.side*(p[a]+l[a])>w.side*w.at)l[a]=std::max(0.f,w.side*(w.at-p[a]))*w.side;
+    }
+}
 static void stick(const lockstep::Pad &p,float out[2]){
     float sx=std::abs(p.axes[0])>8000?p.axes[0]/32767.f:0.f,sy=std::abs(p.axes[1])>8000?p.axes[1]/32767.f:0.f;
     if(p.buttons&(1u<<13))sx=-1;if(p.buttons&(1u<<14))sx=1;if(p.buttons&(1u<<11))sy=-1;if(p.buttons&(1u<<12))sy=1;
@@ -479,25 +566,62 @@ static uint8_t *mine(){
     auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*lsnet::me);
     return t&&t[4]==*(uint8_t*)0x9d6294?t:nullptr;
 }
-static void learn(uint8_t *t,uint32_t frame){ // what our last applied pad did to our survivor
+static void fit(float s,float v0,float v1){ // one sample: v1 - v0 = a*s - b*v0
+    float d=v1-v0;
+    fs[0]+=double(s)*s;fs[1]+=double(s)*-v0;fs[2]+=double(v0)*v0;fs[3]+=double(d)*s;fs[4]+=double(d)*-v0;
+}
+static void solve(){
+    double det=fs[0]*fs[2]-fs[1]*fs[1];
+    if(fs[0]<1.0||fs[2]<.05||det<1e-6)return; // not enough of both kinds yet: keep the last values
+    double a=(fs[3]*fs[2]-fs[4]*fs[1])/det,b=(fs[0]*fs[4]-fs[1]*fs[3])/det;
+    if(a>.005&&a<3&&b>.02&&b<1){ka=float(a);kb=float(b);}
+}
+// once a frame: what our last applied pad did to our survivor, then where the pads still to come will take it
+static void update(uint8_t *t,uint32_t frame){
     float p[2];memcpy(p,t+0x2c,8);
-    if(t==last_thing&&frame==last_frame+1){
-        float s[2];stick(lsnet::slot(frame).pad[lsnet::me],s);
-        for(int a=0;a<2;a++){float d=p[a]-last_pos[a];if(std::abs(s[a])>.5f&&std::abs(d)<8.f)gain[a]=gain[a]*.9f+(d/s[a])*.1f;}
+    const uint32_t now=std::max(lsnet::applied,frame+1); // (the pads in the position we see: up to this one)
+    float s_now[2],s_before[2];stick(lsnet::slot(now).pad[lsnet::me],s_now);stick(lsnet::slot(now-1).pad[lsnet::me],s_before);
+    bool next=t==last_thing&&frame==last_frame+1;
+    float v[2]={next?p[0]-last_pos[0]:0.f,next?p[1]-last_pos[1]:0.f};
+    if(t[4]!=wall_room){wall_room=t[4];for(auto &w:walls)w.until=0;}
+    if(!next||std::fabs(v[0])>8.f||std::fabs(v[1])>8.f){ // a new room, a respawn, a jump: start over from standing
+        v[0]=v[1]=0;have_vel=false;lead[0]=lead[1]=shown_lead[0]=shown_lead[1]=0;
+    }else{
+        for(double &q:fs)q*=.995;
+        for(int a=0;a<2;a++){
+            blocked[a]=std::fabs(s_now[a])>.3f&&std::fabs(s_before[a])>.3f&&(s_now[a]>0)==(s_before[a]>0)&&std::fabs(v[a])<.02f;
+            if(blocked[a])remember_wall(a,s_now[a]>0?1.f:-1.f,p);
+            if(have_vel&&!blocked[a]&&std::fabs(v[a]-vel[a])<1.5f&&(std::fabs(v[a])>.005f||std::fabs(vel[a])>.005f))fit(s_now[a],vel[a],v[a]);
+        }
+        solve();have_vel=true;
     }
-    memcpy(last_pos,p,8);last_frame=frame;last_thing=t;
+    memcpy(vel,v,8);memcpy(last_pos,p,8);last_frame=frame;last_thing=t;
+    float w[2]={vel[0],vel[1]},l[2]={0,0};
+    for(uint32_t g=now+1;g<=lsnet::sent_to&&g<=now+lsnet::MaxDelay;g++){
+        float s[2];stick(lsnet::slot(g).pad[lsnet::me],s);
+        for(int a=0;a<2;a++){
+            w[a]+=ka*s[a]-kb*w[a];
+            if(blocked[a]&&(s[a]>0)==(s_now[a]>0)&&std::fabs(s[a])>.3f)w[a]=0; // still pushing into the wall
+            l[a]+=w[a];
+        }
+    }
+    float len=std::sqrt(l[0]*l[0]+l[1]*l[1]);if(len>24.f){l[0]*=24.f/len;l[1]*=24.f/len;}
+    stop_at_walls(p,l);
+    memcpy(lead,l,8);
+    for(int a=0;a<2;a++)shown_lead[a]+=(lead[a]-shown_lead[a])*.5f;
 }
 static void begin(){
     swapped=false;moved=nullptr;auto t=mine();if(!t){have=false;return;}
     const uint32_t frame=lockstep::clock_state.frame;
-    if(frame!=last_frame)learn(t,frame);
+    if(frame!=last_frame||t!=last_thing)update(t,frame);
     float tx,ty;memcpy(&tx,t+0x2c,4);memcpy(&ty,t+0x30,4);
     static const bool off=getenv("DRTC_LS_NO_PREDICT")!=nullptr;
-    if(!off){
-        float dx=0,dy=0;
-        for(uint32_t g=frame+1;g<=lsnet::sent_to&&g<=frame+lsnet::MaxDelay;g++){float s[2];stick(lsnet::slot(g).pad[lsnet::me],s);dx+=s[0]*gain[0];dy+=s[1]*gain[1];}
-        float l=std::sqrt(dx*dx+dy*dy);if(l>48.f){dx*=48.f/l;dy*=48.f/l;}
-        if(dx||dy){memcpy(real,t+0x2c,8);tx+=dx;ty+=dy;memcpy(t+0x2c,&tx,4);memcpy(t+0x30,&ty,4);moved=t;}
+    if(!off&&(shown_lead[0]||shown_lead[1])){memcpy(real,t+0x2c,8);tx+=shown_lead[0];ty+=shown_lead[1];memcpy(t+0x2c,&tx,4);memcpy(t+0x30,&ty,4);moved=t;}
+    if(static const bool vl=getenv("DRTC_TEST_VIEW_LOG")!=nullptr;vl&&frame!=logged_frame&&frame>600&&frame<1500){ // TEST ONLY
+        logged_frame=frame;float rx,ry,ang;memcpy(&rx,(moved?real:(float*)(t+0x2c)),4);memcpy(&ry,(moved?real+1:(float*)(t+0x30)),4);memcpy(&ang,t+0x164,4);
+        const auto &p=lsnet::slot(frame).pad[lsnet::me];
+        char m[240];snprintf(m,sizeof(m),"test: view f %u real %.2f %.2f drawn %.2f %.2f cam %.2f %.2f ang %.3f gain %.3f %.3f pend %u applied %u ax %d %d %d %d b %x lead %.2f %.2f blk %d %d",
+            frame,rx,ry,tx,ty,x,y,ang,ka,kb,lsnet::sent_to-frame,lsnet::applied,p.axes[0],p.axes[1],p.axes[2],p.axes[3],p.buttons&0x1fffff,lead[0],lead[1],blocked[0],blocked[1]);log_line(m);
     }
     if(!have||std::fabs(tx-x)>400||std::fabs(ty-y)>400){x=tx;y=ty;have=true;} // a new room or a respawn: no slide
     else{x+=(tx-x)*.18f;y+=(ty-y)*.18f;}

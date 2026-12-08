@@ -1,5 +1,5 @@
 ﻿param([int]$Seconds = 40, [int]$Players = 2, [string]$Shots = "", [int]$ShotEvery = 0, [string]$Root = "$HOME\Desktop\projects\online_test",
-      [string]$Keys = "", [string]$HostEval = "", [string]$GuestEval = "", [switch]$SkipTutorial, [switch]$Autoplay, [string]$Env = "", [switch]$NoHost, [string]$Dll = "", [string]$Stats = "")
+      [string]$Keys = "", [string]$HostEval = "", [string]$GuestEval = "", [switch]$SkipTutorial, [switch]$Autoplay, [string]$Env = "", [switch]$NoHost, [string]$Dll = "", [string]$Stats = "", [string]$Files = "")
 # Dll: use this dr_online.dll instead of Online Mod/overlay's (e.g. build/road-bench/Online Mod/overlay/dr_online.dll
 # from build.py --road-bench, whose host drives the road by itself with Env "1:DRTC_QA_ROAD_AUTOPICK=1").
 # NoHost: copy 1 doesn't create a lobby (plain title screens).
@@ -8,6 +8,7 @@
 # HostEval / GuestEval: DRTC_TEST_EVAL for copy 1 / the others: "ms:script words|ms:script words".
 # SkipTutorial: each fresh profile starts with the tutorial counted as done.
 # Stats: "n:file;n:file" lines appended to copy n's fresh gstats.save (e.g. unlocks, to test players with different saves).
+# Files: "n:file;n:file" files copied into copy n's fresh profile (settings_v5.data, custchars.save...: a different PC).
 # Keys: presses sent to a copy's window, "player:key@second,..." (keys: enter esc space up down left right a-z),
 # e.g. "1:enter@20,1:down@22" presses Enter in copy 1 at 20 s and Down at 22 s.
 # TEST ONLY. Runs 2-4 copies of the online game on this PC, each as a different fake Steam user
@@ -35,6 +36,7 @@ for ($n = 1; $n -le $Players; $n++) {
     New-Item -ItemType Directory -Force (Join-Path $prof '.madgarden\DR2C') | Out-Null
     if ($SkipTutorial) { Set-Content (Join-Path $prof '.madgarden\DR2C\gstats.save') "1 gstats{ ' tutorial-done } <to" -Encoding ascii }
     foreach ($item in @(if ($Stats) { $Stats -split ';' })) { $who, $file = $item -split ':', 2; if ([int]$who -eq $n) { Add-Content (Join-Path $prof '.madgarden\DR2C\gstats.save') (Get-Content $file) -Encoding ascii } }
+    foreach ($item in @(if ($Files) { $Files -split ';' })) { $who, $file = $item -split ':', 2; if ([int]$who -eq $n) { Copy-Item $file (Join-Path $prof '.madgarden\DR2C') -Force } }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = Join-Path $game 'prog.exe'
     $psi.WorkingDirectory = $game

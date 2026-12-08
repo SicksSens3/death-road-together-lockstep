@@ -956,11 +956,28 @@ static void bench_host(){
         stage=2;
     }
 }
+// tests only: DRTC_TEST_RESIZE="ms:w,h[;ms:w,h...]" resizes this copy's window that long after its first tick (in
+// lockstep too: the display lock keeps the game's window size, the real window may be any size)
+static void test_resize(){
+    static const char *rs=getenv("DRTC_TEST_RESIZE");if(!rs||!*rs)return;
+    static uint64_t at;if(!at)at=GetTickCount64();
+    int w=0,h=0;unsigned ms=0;
+    if(sscanf(rs,"%u:%d,%d",&ms,&w,&h)==3&&GetTickCount64()-at>=ms){
+        const char *next=strchr(rs,';');rs=next?next+1:"";
+        auto win=lockstep::sdl_fn<void*(__cdecl*)()>("SDL_GL_GetCurrentWindow")();
+        if(win)lockstep::sdl_fn<void(__cdecl*)(void*,int,int)>("SDL_SetWindowSize")(win,w,h);
+        char t[80];snprintf(t,sizeof(t),"test: window resized to %dx%d",w,h);log_line(t);
+    }
+}
 static void enter_run();static bool at_title();
 static void bench_eval(){
     if(static const char *hs=getenv("DRTC_TEST_HOST_START");hs&&*hs&&game_mode&&hosting&&lobby_id){ // tests only: START GAME after <ms>[,ms...]
         static uint64_t at;if(!at)at=GetTickCount64();
         if(GetTickCount64()-at>=strtoull(hs,nullptr,10)&&at_title()){hs=strchr(hs,',');hs=hs?hs+1:"";log_line("test: host START GAME");enter_run();}
+    }
+    if(getenv("DRTC_TEST_VIEW_INFO")){ // tests only: log the game's view size when it changes
+        static int lw,lh;int w=*(volatile int*)0x86c940,h=*(volatile int*)0x86c93c;
+        if(w!=lw||h!=lh){lw=w;lh=h;char t[160];snprintf(t,sizeof(t),"test: view %dx%d scale %.3f/%.3f window %dx%d",w,h,*(float*)0x4d14ac,*(float*)0x4d14a8,*(int*)0x86db0c,*(int*)0x86db08);log_line(t);}
     }
     if(static const char *cs=getenv("DRTC_TEST_CLICK");cs&&*cs&&game_mode){ // tests only: "ms:LABEL|ms:LABEL" clicks the button with that label
         static uint64_t at;static int clicked;if(!at)at=GetTickCount64();
@@ -999,6 +1016,7 @@ extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
     finish_vm_binding();
     if(game_mode)ls_experiment_tick();
     if(game_mode)ls_net_tick();
+    test_resize();
     if(lsnet::active&&lockstep::clock_state.active){if(available)lsnet::pump();return;} // lockstep: the network only
     if(lockstep::clock_state.active&&getenv("DRTC_LS_BARE"))return; // TEST ONLY: no main-mod work while lockstep runs
     enforce_console_preference();

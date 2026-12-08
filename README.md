@@ -46,6 +46,8 @@ You don't need to download anything again. When a new version is out, a pulsing 
 
    ![The countdown](docs/images/lobby-countdown.png)
 
+**Same view for everyone.** In a shared run every PC shows the same 16:9 view of the world, scaled to fit your window (a window of another shape gets black bars). The run also uses the host's custom characters as the people you can meet on the road; your own come back when the run ends, and nothing is saved over them.
+
 **In the run:** the mouse works in the menus: point at a choice to move your cursor there and click to vote, click the game's own buttons, and click in the pause menu. Esc opens a pause menu on your screen only. The run keeps going for everyone else, so be quick. **LEAVE THE RUN** takes you back to the title. When a run ends, everyone goes back to the lobby and can start another.
 
 **Votes.** Road events are voted on. Your vote lands on your choice as a spray-paint tag in your colour.

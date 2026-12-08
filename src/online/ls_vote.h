@@ -62,6 +62,7 @@ static void sample(){
     }
     int x=0,y=0;uint32_t b=state?state(&x,&y):0;
     Mouse m{float(x),float(y),focus&&focus()!=nullptr,false,false,false};m.down=m.in&&(b&1);
+    lockstep::to_locked(m.x,m.y); // (in lockstep the game draws a fixed-size window fitted into the real one)
     if(test_mouse>=0){ // TEST ONLY: hover choice n for 40 frames of an open ballot, then click it
         m={-1,-1,false,false,false,false};
         if(id&&count>1&&shown()){

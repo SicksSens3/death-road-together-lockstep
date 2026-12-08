@@ -123,6 +123,7 @@ inline void pin_fpu(){
     uint16_t w=PinnedFpu;__asm__ volatile("fldcw %0"::"m"(w));
 }
 inline void *game_window;
+inline bool display_locked;inline void display_unlock_if_done(); // (the display lock, below)
 // Set from the sync until the next frame end: the rest of the game's current update batch is skipped (its length
 // came from this copy's real clock, before the sync). See install_batch_skip.
 inline volatile uint8_t skip_batch;
@@ -132,6 +133,7 @@ inline void __cdecl hook_swap_window(void *window){
     if(c.active){
         c.frame++;c.calls=0;skip_batch=0;
         if(frame_end_hook)frame_end_hook(c.frame);
+        if(display_locked)display_unlock_if_done();
         // pace to 60 a second from the start
         LARGE_INTEGER now;QueryPerformanceCounter(&now);
         int64_t due=c.t0.QuadPart+int64_t(c.frame)*c.freq.QuadPart/60;
@@ -227,6 +229,103 @@ inline Pad local_pad(bool with_keys){
     return p;
 }
 
+// The display lock. The game's world view comes from its window: the window size sets the zoom and the view
+// (0x472330: 1280x720 -> 640x360 at 2x, 1920x1080 -> 480x270 at 4x), and the game updates and spawns from the tiles
+// in view, clamps the camera and lays out its menus with it. Two PCs with different monitors were running different
+// games (zombies spawned on different tiles). In lockstep every copy's game is told its window is LockW x LockH, so
+// every copy simulates the same view; what it draws is fitted into the real window (glViewport/glScissor scaled,
+// black bars when the shape differs). Drawing still happens at the real resolution, so the pixels stay sharp.
+constexpr int LockW=1280,LockH=720;
+inline int lock_real_w,lock_real_h; // the real window size the game would have now (its window events, swallowed)
+inline void (__stdcall *real_gl_viewport)(int,int,int,int);
+inline void (__stdcall *real_gl_scissor)(int,int,int,int);
+struct Fit {float k;int ox,oy;};
+inline Fit fit(int rw,int rh){
+    float k=rw>0&&rh>0?(rw*LockH<=rh*LockW?float(rw)/LockW:float(rh)/LockH):1.f;
+    int w=int(LockW*k+.5f),h=int(LockH*k+.5f);return {k,(rw-w)/2,(rh-h)/2};
+}
+inline void drawable_size(int &w,int &h){
+    static auto get=sdl_fn<void(__cdecl*)(void*,int*,int*)>("SDL_GL_GetDrawableSize");
+    w=h=0;if(game_window&&get)get(game_window,&w,&h);
+}
+inline void window_size(int &w,int &h){
+    static auto get=sdl_fn<void(__cdecl*)(void*,int*,int*)>("SDL_GetWindowSize");
+    w=h=0;if(game_window&&get)get(game_window,&w,&h);
+}
+// a rectangle in the locked window's GL pixels -> the real framebuffer's (edges rounded, so neighbours still meet)
+inline void map_rect(int &x,int &y,int &w,int &h){
+    int dw,dh;drawable_size(dw,dh);if(dw<=0||dh<=0)return;
+    Fit f=fit(dw,dh);auto at=[&](int v,int o){return o+int(v*f.k+(v>=0?.5f:-.5f));};
+    int x0=at(x,f.ox),y0=at(y,f.oy),x1=at(x+w,f.ox),y1=at(y+h,f.oy);x=x0;y=y0;w=x1-x0;h=y1-y0;
+}
+inline void __stdcall hook_gl_viewport(int x,int y,int w,int h){if(display_locked)map_rect(x,y,w,h);real_gl_viewport(x,y,w,h);}
+inline void __stdcall hook_gl_scissor(int x,int y,int w,int h){if(display_locked)map_rect(x,y,w,h);real_gl_scissor(x,y,w,h);}
+// a point in the real window (the mouse) -> the locked window's
+inline void to_locked(float &x,float &y){
+    if(!display_locked)return;
+    int ww,wh;window_size(ww,wh);if(ww<=0||wh<=0)return;
+    Fit f=fit(ww,wh);x=(x-f.ox)/f.k;y=(y-f.oy)/f.k;
+}
+// the game's window size, its view and its GL setup, as after a resize: _gl_init_2d (0x402a90) then the 2D scale
+// (0x40c430 with 0,0), and the view (0x472330, made to recompute on every copy alike by clearing its cache)
+inline void apply_window_size(int w,int h){
+    *(volatile int*)0x4d112c=w;*(volatile int*)0x4d1128=h;
+    ((void(__cdecl*)())uintptr_t(0x402a90))();
+    ((void(__cdecl*)(float,float))uintptr_t(0x40c430))(0.f,0.f);
+    *(volatile int*)0x86db0c=0;*(volatile int*)0x86db08=0;
+    ((int(__cdecl*)())uintptr_t(0x472330))();
+}
+inline int locked_drawable_w,locked_drawable_h;
+inline void set_display_lock(bool on){
+    if(on==display_locked||!game_window||!real_gl_viewport||!real_gl_scissor)return;
+    if(on){lock_real_w=*(volatile int*)0x4d112c;lock_real_h=*(volatile int*)0x4d1128;}
+    display_locked=on;
+    drawable_size(locked_drawable_w,locked_drawable_h);
+    if(on)apply_window_size(LockW,LockH);else apply_window_size(lock_real_w,lock_real_h);
+    char t[120];snprintf(t,sizeof(t),"lockstep: display lock %s (the game's window %dx%d, the real one %dx%d)",on?"on":"off",
+        *(volatile int*)0x4d112c,*(volatile int*)0x4d1128,lock_real_w,lock_real_h);log_line(t);
+}
+// the options save (0x474f20) stores the window size: the real one, never the locked one
+inline float __cdecl saved_window_w(){return display_locked?float(lock_real_w):((float(__cdecl*)())uintptr_t(0x404e00))();}
+inline float __cdecl saved_window_h(){return display_locked?float(lock_real_h):((float(__cdecl*)())uintptr_t(0x404e20))();}
+// at the start of each draw: the real window resized (its events don't reach the game while locked) -> set the GL
+// mapping up again; and the bars around the picture black (they keep old pictures otherwise)
+inline void display_lock_draw(){
+    if(!display_locked)return;
+    int dw,dh;drawable_size(dw,dh);if(dw<=0||dh<=0)return;
+    if(dw!=locked_drawable_w||dh!=locked_drawable_h){
+        locked_drawable_w=dw;locked_drawable_h=dh;
+        ((void(__cdecl*)())uintptr_t(0x402a90))();((void(__cdecl*)(float,float))uintptr_t(0x40c430))(0.f,0.f);
+    }
+    Fit f=fit(dw,dh);if(f.ox<=0&&f.oy<=0)return;
+    static HMODULE gl=GetModuleHandleA("opengl32.dll");
+    static auto get_i=(void(__stdcall*)(unsigned,int*))(void*)GetProcAddress(gl,"glGetIntegerv");
+    static auto get_f=(void(__stdcall*)(unsigned,float*))(void*)GetProcAddress(gl,"glGetFloatv");
+    static auto is_on=(uint8_t(__stdcall*)(unsigned))(void*)GetProcAddress(gl,"glIsEnabled");
+    static auto enable=(void(__stdcall*)(unsigned))(void*)GetProcAddress(gl,"glEnable");
+    static auto disable=(void(__stdcall*)(unsigned))(void*)GetProcAddress(gl,"glDisable");
+    static auto clear_color=(void(__stdcall*)(float,float,float,float))(void*)GetProcAddress(gl,"glClearColor");
+    static auto clear=(void(__stdcall*)(unsigned))(void*)GetProcAddress(gl,"glClear");
+    if(!get_i||!get_f||!is_on||!enable||!disable||!clear_color||!clear)return;
+    int box[4];float cc[4];get_i(0x0C10,box);get_f(0x0C22,cc);bool sc=is_on(0x0C11); // SCISSOR_BOX, COLOR_CLEAR_VALUE, SCISSOR_TEST
+    enable(0x0C11);real_gl_scissor(0,0,dw,dh);clear_color(0,0,0,1);clear(0x4000);
+    clear_color(cc[0],cc[1],cc[2],cc[3]);real_gl_scissor(box[0],box[1],box[2],box[3]);if(!sc)disable(0x0C11);
+}
+inline bool install_display_lock(){
+    real_gl_viewport=(void(__stdcall*)(int,int,int,int))patch_import("OPENGL32.DLL","glViewport",(void*)hook_gl_viewport);
+    real_gl_scissor=(void(__stdcall*)(int,int,int,int))patch_import("OPENGL32.DLL","glScissor",(void*)hook_gl_scissor);
+    if(!real_gl_viewport||!real_gl_scissor)return false;
+    struct Site{uint32_t at,was;void *ours;};
+    const Site sites[]={{0x474f46,0x404e00,(void*)saved_window_w},{0x474f69,0x404e20,(void*)saved_window_h}};
+    for(auto &x:sites){uint8_t *site=(uint8_t*)uintptr_t(x.at);int32_t rel;memcpy(&rel,site+1,4);if(site[0]!=0xE8||x.at+5+rel!=x.was)return false;}
+    for(auto &x:sites){
+        uint8_t *site=(uint8_t*)uintptr_t(x.at);DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
+        int32_t rel=int32_t(uint32_t(uintptr_t(x.ours))-(x.at+5));memcpy(site+1,&rel,4);
+        VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    }
+    return true;
+}
+
 // Real input the game must not see in lockstep (it differs per PC): keyboard, mouse, controllers, and the window
 // events that differ (focus, the mouse entering or leaving, minimising). Keys still reach our own UI first.
 inline int (*ui_key)(uint8_t *event); // online.cpp: dr_online_key
@@ -260,10 +359,12 @@ inline int poll_event_inner(uint8_t *ev){
         uint32_t type;memcpy(&type,ev,4);
         if(type>=0x600&&type<0x700){if(type==0x605||type==0x606||type==0x653||type==0x654)local_scan=true;continue;} // real controllers: ours to read
         if(type==0x300||type==0x301){uint32_t scan;memcpy(&scan,ev+16,4);if(scan<512)keys[scan]=type==0x300;}
+        if(display_locked&&type==0x200&&(ev[12]==5||ev[12]==6)){memcpy(&lock_real_w,ev+16,4);memcpy(&lock_real_h,ev+20,4);continue;}
         if(clock_state.active&&!pass_local&&hidden_in_lockstep(ev)){if(ui_key&&(type==0x300||type==0x301))ui_key(ev);continue;} // (keys only: the mouse feeds aim)
         return got;
     }
 }
+inline void display_unlock_if_done(){if(pass_local)set_display_lock(false);}
 inline int __cdecl hook_num_joysticks(){return Fakes;}
 inline int __cdecl hook_is_game_controller(int i){return i>=0&&i<Fakes;}
 inline void *__cdecl hook_gc_open(int i){return i>=0&&i<Fakes?&gc_handles[i]:nullptr;}
@@ -363,6 +464,7 @@ inline void start_clock(int32_t start_time,uint32_t rng,uint32_t game_seed){
     *(volatile uint32_t*)RngState=rng;
     {uint16_t cw;__asm__ volatile("fnstcw %0":"=m"(cw));fpu_seen=cw==PinnedFpu?0:cw;fpu_fixes=0;pin_fpu();fpu_fixes=0;}
     c.active=true;
+    set_display_lock(true);
     // every copy gets the same single "focus gained" now (real focus changes differ per PC and are hidden in
     // lockstep, and the game pauses the road when it thinks it lost focus)
     static auto window_id=(uint32_t(__cdecl*)(void*))GetProcAddress(GetModuleHandleA("SDL2.dll"),"SDL_GetWindowID");
@@ -398,6 +500,7 @@ inline uint32_t render_rng=0x2545F491;inline volatile bool in_render;
 inline void __cdecl render_with_own_rng(){
     auto game=*(volatile uint32_t*)RngState;
     if(clock_state.active)*(volatile uint32_t*)RngState=render_rng;
+    display_lock_draw();
     in_render=true;((void(__cdecl*)())uintptr_t(0x406a60))();in_render=false; // _state_render
     if(clock_state.active)pin_fpu();
     if(clock_state.active){render_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
@@ -410,6 +513,26 @@ inline bool install_render_rng(){
     for(uint32_t at:{0x4050d8u,0x4050f3u}){
         uint8_t *site=(uint8_t*)uintptr_t(at);DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
         int32_t rel=int32_t(uint32_t(uintptr_t(&render_with_own_rng))-(at+5));memcpy(site+1,&rel,4);
+        VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    }
+    return true;
+}
+
+// The Scratch film effect (an option, 0x477b10) is run from the game's update and draws from the game's RNG, so a
+// copy with Scratch on drew more numbers than one with it off and the copies split (zombies spawned elsewhere). Both
+// calls (0x4576dd, 0x458202) go through here: in lockstep the effect gets its own RNG state.
+inline uint32_t effect_rng=0x6C078965;
+inline void __cdecl scratch_with_own_rng(int arg){
+    auto game=*(volatile uint32_t*)RngState;
+    if(clock_state.active)*(volatile uint32_t*)RngState=effect_rng;
+    ((void(__cdecl*)(int))uintptr_t(0x477b10))(arg);
+    if(clock_state.active){effect_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
+}
+inline bool install_effect_rng(){
+    for(uint32_t at:{0x4576ddu,0x458202u}){uint8_t *site=(uint8_t*)uintptr_t(at);int32_t rel;memcpy(&rel,site+1,4);if(site[0]!=0xE8||at+5+rel!=0x477b10)return false;}
+    for(uint32_t at:{0x4576ddu,0x458202u}){
+        uint8_t *site=(uint8_t*)uintptr_t(at);DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
+        int32_t rel=int32_t(uint32_t(uintptr_t(&scratch_with_own_rng))-(at+5));memcpy(site+1,&rel,4);
         VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
     }
     return true;
@@ -442,6 +565,15 @@ inline bool install_script_init_pin(){
 // real-time moments, so the game's numbers would shift by a different amount on each copy. Every load and store
 // of the RNG word in the RNG functions goes through a stub: the game's thread uses the game's word, any other
 // thread its own (sound only needs noise).
+// TEST ONLY (DRTC_TEST_RNG_TRACE=frame): every game-thread RNG draw during frames frame-1..frame+1 is logged with
+// the code addresses on the stack, so two copies' logs show which code drew a different number of times.
+inline volatile bool rng_trace_on;inline uint32_t rng_trace_frame;inline char rng_trace_buf[1<<18];inline size_t rng_trace_len;
+inline void __cdecl rng_trace(const uint32_t *p){
+    if(!rng_trace_on||GetCurrentThreadId()!=rng_main_thread||rng_trace_len>sizeof(rng_trace_buf)-200)return;
+    char *o=rng_trace_buf+rng_trace_len;int n=snprintf(o,200,"rng f%u r%08x:",rng_trace_frame,*(volatile uint32_t*)RngState);int found=0;
+    for(int i=8;i<72&&found<8;i++)if(p[i]>=0x401000&&p[i]<0x4d0000){n+=snprintf(o+n,200-n," %x",p[i]);found++;}
+    o[n++]=10;rng_trace_len+=size_t(n);
+}
 inline bool install_thread_rng(){
     struct Site{uint32_t at;uint8_t kind;}; // kind: 0 imul edx load (10), 1 imul ebp load (10), 2 store eax (5), 3 store edx (6)
     static const Site sites[]={{0x405be0,0},{0x405c04,2},{0x405c10,0},{0x405c47,2},{0x405cd3,0},{0x405cfb,2},{0x405d70,0},
@@ -450,7 +582,7 @@ inline bool install_thread_rng(){
         {0xa3,0x60,0x7f,0x56,0x00},{0x89,0x15,0x60,0x7f,0x56,0x00}};
     static const int len[4]={10,10,5,6};
     for(auto &x:sites)if(memcmp((void*)uintptr_t(x.at),want[x.kind],len[x.kind]))return false;
-    uint8_t *buf=(uint8_t*)VirtualAlloc(nullptr,512,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);if(!buf)return false;
+    uint8_t *buf=(uint8_t*)VirtualAlloc(nullptr,1024,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);if(!buf)return false;
     rng_main_thread=GetCurrentThreadId();
     const uint32_t mainc=uint32_t(uintptr_t(&rng_main_thread)),other=uint32_t(uintptr_t(&rng_other_state)),word=RngState,K=0x41c64e6d;
     uint8_t *q=buf;uint8_t *stub[4];
@@ -458,6 +590,9 @@ inline bool install_thread_rng(){
     auto d=[&](uint32_t v){memcpy(q,&v,4);q+=4;};
     for(int k=0;k<2;k++){ // loads: imul r,[word or other],K ; r = edx (k 0) or ebp (k 1)
         uint8_t m=k?0x2d:0x15;stub[k]=q;
+        if(getenv("DRTC_TEST_RNG_TRACE")){ // pushad; push esp; call rng_trace; add esp,4; popad
+            b({0x60,0x54,0xb8});d(uint32_t(uintptr_t(&rng_trace)));b({0xff,0xd0,0x83,0xc4,0x04,0x61});
+        }
         b({0x64,0x8b,m,0x24,0,0,0});b({0x3b,m});d(mainc);b({0x75,11}); // mov r,fs:[24h]; cmp r,[main]; jne other
         b({0x69,m});d(word);d(K);b({0xc3});                                // imul r,[word],K; ret
         b({0x69,m});d(other);d(K);b({0xc3});                               // other: imul r,[other],K; ret
@@ -482,7 +617,7 @@ inline bool install_clock(){
     real_swap_window=(void(__cdecl*)(void*))patch_import("SDL2.dll","SDL_GL_SwapWindow",(void*)hook_swap_window);
     real_time=(int32_t(__cdecl*)(int32_t*))patch_import("msvcrt.dll","time",(void*)hook_time);
     real_clock=(int32_t(__cdecl*)())patch_import("msvcrt.dll","clock",(void*)hook_clock);
-    return install_batch_skip()&&install_render_rng()&&install_script_init_pin()&&install_thread_rng()&&real_get_ticks&&real_swap_window&&real_time&&real_clock;
+    return install_batch_skip()&&install_render_rng()&&install_effect_rng()&&install_display_lock()&&install_script_init_pin()&&install_thread_rng()&&real_get_ticks&&real_swap_window&&real_time&&real_clock;
 }
 
 }
