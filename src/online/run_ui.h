@@ -208,7 +208,7 @@ template<uintptr_t State> static void render(){
         original<State>();
         glMatrixMode(GL_MODELVIEW);glPopMatrix();
         if(!vote_showing())guest_road_hud();
-    }else if(State==0x4d1400){lsview::begin();original<State>();lsview::end();} // lockstep: own camera (ls_net.h)
+    }else if(State==0x4d1400){lsview::begin();original<State>();lsrings::sample();lsview::end();} // lockstep: own camera (ls_net.h)
     else original<State>();
     if(State!=0x4d1400 && lobby_id && ping_enabled){
         uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));

@@ -77,6 +77,9 @@ static void ls_menu_reset(){lsmenu::open=lsmenu::confirm=false;lsmenu::last={};}
 // (a patched call in _base_render), with the same placement the game uses for each thing (_turtle_trans from the
 // thing's position minus the camera), so the rings sit under the survivors.
 namespace lsrings {
+// how lit each player's spot is (0 dark .. 1 lit), read back from the finished frame (sample): a ring fades out in the
+// dark, so it never shows where someone is that the game itself hides
+static float light[4]={1,1,1,1};static float spot[4][2];static bool have_spot[4];static float px_scale=2;
 static void draw(){
     if(!lsnet::active||lsnet::over||lsnet::players<2)return;
     eventvote::load_paint();const int solid=eventvote::particles+63;
@@ -84,21 +87,54 @@ static void draw(){
     const double sx=*(double*)0x4d10d8,sy=*(double*)0x4d10e0;
     const float cx=*(float*)0xa10340,cy=*(float*)0xa10344;const uint8_t room=*(uint8_t*)0x9d6294;
     for(int k=0;k<lsnet::players&&k<4;k++){
+        have_spot[k]=false;
         if(lsnet::left_at[k])continue;
         auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*k);if(!t||t[4]!=room)continue;
         float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);
+        // where the feet are on screen (the turtle's first two fields are window pixels, from the top left)
+        memcpy((void*)0x4d10c0,base,sizeof(base));
+        FN(0x409f10,void,double,double)(double(x-cx),double(-(y-cy)));
+        const double *td=(const double*)0x4d10c0;spot[k][0]=float(td[0]);spot[k][1]=float(td[1]);px_scale=float(td[3]>0?td[3]:2);have_spot[k]=true;
+        static const bool test_dots=getenv("DRTC_TEST_RING_LOG")!=nullptr; // TEST ONLY: show the light samples, log the light
+        if(test_dots){
+            static const float offs[4][2]={{-16,4},{16,4},{-12,-14},{12,-14}};
+            for(auto &o:offs){memcpy((void*)0x4d10c0,base,sizeof(base));FN(0x409f10,void,double,double)(double(x-cx+o[0]),double(-(y-cy)-o[1]));
+                FN(0x409c60,void,double)(0.);FN(0x409d00,void,double)(sx/32.);FN(0x409d10,void,double)(sy/32.);
+                FN(0x409d20,void,float,float,float,float)(1,1,1,1);mission::draw_sprite(solid,0);}
+            if(lockstep::clock_state.frame%60==0){char m[96];snprintf(m,sizeof(m),"ring test: frame %u player %d light %.2f",lockstep::clock_state.frame,k+1,light[k]);log_line(m);}
+        }
+        const float alpha=.55f*light[k];if(alpha<.02f)continue;
         const float *c=eventvote::paint::inks[k];
-        // a pixel ellipse 20 x 8 game pixels around the feet
+        // a pixel ellipse 20 x 8 game pixels, centred on the feet (the thing's position is 4 pixels above them)
         for(int i=0;i<40;i++){
             float a=float(i)*6.2831853f/40.f,ox=std::round(std::cos(a)*10.f),oy=std::round(std::sin(a)*4.f);
             memcpy((void*)0x4d10c0,base,sizeof(base));
-            FN(0x409f10,void,double,double)(double(x-cx+ox),double(-(y-cy+oy)));
+            FN(0x409f10,void,double,double)(double(x-cx+ox),double(-(y-cy+oy+4.f)));
             FN(0x409c60,void,double)(0.);FN(0x409d00,void,double)(sx/16.);FN(0x409d10,void,double)(sy/16.);
-            FN(0x409d20,void,float,float,float,float)(c[0],c[1],c[2],.55f);
+            FN(0x409d20,void,float,float,float,float)(c[0],c[1],c[2],alpha);
             mission::draw_sprite(solid,0);
         }
     }
     memcpy((void*)0x4d10c0,base,sizeof(base));
+}
+// after the room is drawn (lighting and all), before anything goes on top: how bright the ground beside each player
+// is (left, right, and behind them; not the ring itself), eased over a few frames
+static void sample(){
+    if(!lsnet::active||lsnet::over||lsnet::players<2)return;
+    GLint vp[4];glGetIntegerv(GL_VIEWPORT,vp);
+    const float u=px_scale,offs[4][2]={{-16,4},{16,4},{-12,-14},{12,-14}};
+    for(int k=0;k<lsnet::players&&k<4;k++){
+        if(!have_spot[k])continue;
+        float best=0;
+        for(auto &o:offs){
+            int x=int(spot[k][0]+o[0]*u),y=int(spot[k][1]+o[1]*u);
+            if(x<0||y<0||x>=vp[2]||y>=vp[3])continue;
+            uint8_t px[4]={};glReadPixels(vp[0]+x,vp[1]+vp[3]-1-y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
+            float v=float(std::max(px[0],std::max(px[1],px[2])))/255.f;if(v>best)best=v;
+        }
+        const float target=std::clamp((best-.07f)/.18f,0.f,1.f);
+        light[k]+=(target-light[k])*.15f;
+    }
 }
 static void __cdecl draw_things(){draw();FN(0x44b030,void,void)();}
 static void install(){ // _base_render's call of _game_draw_things
