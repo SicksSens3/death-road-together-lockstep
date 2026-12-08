@@ -1,5 +1,5 @@
 {
-  "version": "0.6.4",
+  "version": "0.6.5",
   "shared_feature_pack": "DRTC-UVULA-1.3.0-r46",
   "main_online_abi": 1,
   "steam_build": 26930053,
@@ -18,13 +18,13 @@
   },
   "files": {
     "steam-entry.exe": "482b4513b038a5bf082167ede2725086691d9f84a9787e48bf0789cec6ef2f6a",
-    "dr_online.dll": "228b1e9eec68cdad8eb34acfa47583f68b24d30c69c5981e133e1788871405c8",
-    "online-probe.exe": "f6ae3bb3493b77e236b47a62f49b41161d0cc68ca4b0fc09a50967bb5d8c5888",
+    "dr_online.dll": "8307126bbdd82517422a73cf7da9d6b000014e3c4fcb144a4d9bca6cd3083e5f",
+    "online-probe.exe": "59f396def0fe4d360f6ebf7c13949640cfd98228039de1a638f8566b80aa7655",
     "r5-bridge.dll": "eafb010c6e294911669b1190b8461de7578a929a6dec6e7d7f9b6c677fd74bfe",
-    "script-edits.json": "3b4186e13b7fc8b955b0329dc83368f000239ff276a2e0c627270ff3f6a336a3",
+    "script-edits.json": "7b41c0d083fa814b411ae3188d79103b8d81ded5e435078166215fab9acd511b",
     "stock-runtime.json": "05e666b5e59d21175c5800181ba6ee4d9c64aeef3457898ae6d0fbc2bc4ae972",
     "vanilla-files.json": "2287bcbc86c2f018739ed4ae508fcda6ff40f5ceaf20303bc4e6ddff34125a27",
-    "party.df": "1e34c9c78982c2461f3e4e51110670f47b6c4a49776b65884041dace9e9b9be2",
+    "party.df": "d13e8a552dc75385b27503493fe079b28158ebf6922f942287c70689f6a4c713",
     "online.df": "8122fb9a1a02b59c5cdb7dde8a0565a6f7b320e6dc9b9319aac468d25b2bc2e5"
   }
 }

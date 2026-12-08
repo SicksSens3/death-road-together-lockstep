@@ -55,6 +55,14 @@ static void apply_mode(int i){
 struct Slot{lockstep::Pad pad[4];uint8_t have=0;uint32_t frame=0;};
 static Slot ring[256];
 static bool active,armed_start;static int me=-1,players=0;
+// the seats with a player in this run (bit k: seat k). A seat below the last player's without one (a bot's, or one
+// whose player left the lobby) is gone from the first frame on every copy: nobody's pads are waited for there.
+static uint8_t human_mask=1;
+static int seat_char[4]; // the character made for each seat at the start (party_game.h, every copy the same)
+static void count_players(){ // host, at the start: the seats with a connected player
+    human_mask=1;for(int i=0;i<3;i++)if(peers[i].connection&&seats[i+1].id)human_mask|=uint8_t(2u<<i);
+    players=1;for(int k=1;k<4;k++)if(human_mask&(1u<<k))players=k+1;
+}
 static uint8_t save_buf[2][262144];static uint32_t save_len[2];
 // The run's custom characters. At the start of a run the game shuffles the saved custom characters into the pool of
 // familiar people met on the road (game-start.df: savechar#-list shuffles to familiar-stack), and the road events
@@ -161,7 +169,7 @@ static void receive(int from,const uint8_t *b,size_t n){
         memcpy(cust_buf+off,b+12,n-12);cust_len=total;if(off+(n-12)==total)cust_have=true;break;}
     case Go:{
         if(hosting||n!=8)return;
-        players=b[3];for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
+        players=b[3];human_mask=b[7]?b[7]:uint8_t((1u<<players)-1);for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
         start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;start_delay=b[6]>=1&&b[6]<=MaxDelay?b[6]:Delay;
         char t[120];snprintf(t,sizeof(t),"lockstep net: GO from the host (%s): %d players, I'm player %d",start_new?"new run":"saved run",players,me+1);log_line(t);
         if(start_new){armed_start=true;break;}
@@ -268,7 +276,7 @@ static void frame_end(uint32_t f){
     applied=f+1;
     if(f%600==0&&f){char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u: delay %u, %u hitches, waited %.0f ms for input in the last 10 s",f,delay,hitches,waited_ms);log_line(t);waited_ms=0;hitches=0;}
     lockstep::Pad in[4];for(int k=0;k<4;k++){in[k]=k<players&&!gone(k,f+1)?slot(f+1).pad[k]:lockstep::Pad{};in[k].buttons&=~(1u<<31);} // (bit 31: the correction mark, not a button)
-    for(int k=1;k<players;k++)if(left_at[k]==f+1){ // their survivor goes back to the team (_try_unjoin, eax = player)
+    for(int k=1;k<players;k++)if(left_at[k]==f+1&&(human_mask&(1u<<k))){ // their survivor goes back to the team (_try_unjoin, eax = player)
         uint32_t a=uint32_t(k),fn=0x42d5f0;__asm__ volatile("call *%1":"+a"(a):"r"(fn):"ecx","edx","memory","cc");
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d is gone; their survivor rejoins the team (%s)",f+1,k+1,a?"ok":"kept");log_line(t);
     }
@@ -294,6 +302,8 @@ static void begin(){ // at the sync, every copy
     // a clean slate (a lobby can play run after run): inputs, leavers, checks, votes, the pause menu
     for(auto &s:ring)s=Slot{};
     over=on_game_over=quit_to_title=false;lockstep::pass_local=false;memset(left_at,0,sizeof(left_at));
+    memset(seat_char,0,sizeof(seat_char));
+    for(int k=1;k<players&&k<4;k++)if(!(human_mask&(1u<<k)))left_at[k]=1; // (no player in that seat: gone from the start)
     matched=mismatched=0;waited_ms=0;hitches=0;
     memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
     ls_vote_reset();ls_menu_reset();ls_sync_reset();
@@ -310,8 +320,7 @@ static void begin(){ // at the sync, every copy
 }
 // host: send the run save and GO to everyone connected, then load it here too
 static bool host_start(const char *folder,int slot){
-    int connected=0;for(int i=0;i<3;i++)if(peers[i].connection&&seats[i+1].id)connected++;
-    players=1+connected;me=0;load_slot=slot;
+    count_players();int connected=__builtin_popcount(human_mask)-1;me=0;load_slot=slot;
     for(int file=0;file<2;file++){
         char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\%d.%s",folder,slot,file?"slot":"save");
         FILE *f=fopen(path,"rb");if(!f){log_line("lockstep net: no run save to send");return false;}
@@ -323,7 +332,7 @@ static bool host_start(const char *folder,int slot){
         }
     }
     send_customs();
-    start_delay=Delay;uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),0};send_to_guests(go,8);
+    start_delay=Delay;uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent the run (%u+%u bytes) and GO to %d guests",save_len[0],save_len[1],connected);log_line(t);
     armed_start=true;start_new=false;return true;
 }
@@ -331,11 +340,10 @@ static bool host_start(const char *folder,int slot){
 // shared slot, with the lobby's characters (the seats, sent to the guests before this). Nothing is made on the host
 // alone first: a run made on one copy leaves state the others don't have (the run seed, the session, the screens).
 static void host_start_new(){
-    int connected=0;for(int i=0;i<3;i++)if(peers[i].connection&&seats[i+1].id)connected++;
-    players=1+connected;me=0;load_slot=SharedSlot;
+    count_players();int connected=__builtin_popcount(human_mask)-1;me=0;load_slot=SharedSlot;
     start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
     send_customs();
-    uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),0};send_to_guests(go,8);
+    uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
     armed_start=true;start_new=true;
 }
@@ -354,7 +362,7 @@ static void seats_frame(uint32_t f){
     for(int k=1;k<players&&k<4;k++){
         if(seat_slot(k)||left_at[k])continue;
         auto owned=[&](int c){for(int j=0;j<4;j++){uint32_t t=seat_slot(j);if(t&&int(rd(t+0x148))==c)return true;}return false;};
-        int c=-1;for(int i=0;i<4;i++){int x=team_at(i,1);if(x>0&&!owned(x)){c=x;break;}}
+        int c=-1;for(int i=0;i<4;i++){int x=team_at(i,1);if(x>0&&!owned(x)&&(c<0||x==seat_char[k]))c=x;} // (their own first, then the first free one)
         if(c<0)continue;
         uint32_t a=uint32_t(k),d=0,cc=uint32_t(c),fn=0x45d1f0; // _cycle_set_buddy(eax player, edx 0, ecx character)
         __asm__ volatile("call *%3":"+a"(a),"+d"(d),"+c"(cc):"r"(fn):"memory","cc");
@@ -415,8 +423,10 @@ static void lobby_tick(){
 
     uint64_t now=GetTickCount64();
     if(hosting){
-        uint8_t need=lobby_need();ready_mask&=uint8_t(need|1);if(!need)ready_mask=0;
-        bool all=need&&(ready_mask&1)&&(ready_mask&need)==need;
+        // everyone in the lobby ready, the host too (after picking the mode; a host alone, maybe with bots, also
+        // starts this way); the host off the title (the mode page, options) isn't ready
+        uint8_t need=lobby_need();ready_mask&=uint8_t(need|1);if(mode<0||!at_title())ready_mask&=uint8_t(~1u);
+        bool all=mode>=0&&(ready_mask&1)&&(ready_mask&need)==need;
         if(!all){if(count_from)log_line("lockstep lobby: countdown stopped");count_from=0;}
         else if(!count_from){count_from=now;log_line("lockstep lobby: everyone is ready, countdown");}
         count_left=count_from?uint8_t(5-std::min<uint64_t>(5,(now-count_from)/1000)):0;

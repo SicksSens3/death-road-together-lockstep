@@ -1,5 +1,38 @@
 # Where we left off
 
+**2026-12-08: v0.6.5 released** (zip sha256 f6f5f236f68e0b9d5214fd2cb2183f31d61b1d56a16919aaabdcf0fef1bdbf22): the lobby
+redone (the owner's design). Next: a real two-PC run; then the inline x87 trig (about 50 fsin/fcos/fsincos/fpatan sites
+outside dmath, may differ Intel vs AMD).
+
+**The lobby in 0.6.5:**
+- **PICK GAME MODE** (the title's START GAME in a lockstep lobby) opens the game's own setup screen with only its Game
+  Mode tab: party_game.h mode_screen_layout copies the game's layout (0x459900: tabscreen reset 0x478ab0, start func
+  0x475140, exit func 0x4599e0, add_tab 0x478bc0("Game Mode" 0x4d5a34, page 0x4592b0), layout_ex 0x478c40, locked
+  check 0x458cb0) less the Leader/Buddy tabs, opened like to-gamestart-setup (0x459c60: 0x478190(0xb), 0x478b10,
+  0x48ae20(layout)). Its Start comes back through party action 60 (now without marking the host ready). The button
+  then shows the mode's name; guests' is hidden until the host picks, then greyed.
+- **READY UP for everyone** (a new action button; a lockstep guest's OPEN LOBBY/READY toggle is hidden). The host can
+  ready only after picking a mode, and isn't ready off the title. lobby_tick: all = mode picked && host ready && every
+  guest ready; a host alone (maybe with bots) starts a 1-player lockstep run the same way. Shared choice screens
+  now run for 1 player too (ls_vote step: players<1), so the mouse works there alone.
+- **Characters:** every occupied seat gets a random one (host side, at the title). The picker has RANDOM CHARACTER
+  (rerolls and stays open) and no LET THE GAME PICK.
+- **Bots** (from the main mod's 1.3 bot seats): clicking an empty seat's card or its name button adds one (a random
+  character, no player); its card opens its picker with REMOVE BOT. A guest joining takes a bot's seat (Hello clears
+  it). Party actions 110 (is seat a bot) / 111 (remove the picker's bot), handled before the progression range.
+  game-start.df: `dup 110 dr-party-action if drop dr-recruit-bot else dr-recruit-party-member then` (dr-recruit-bot:
+  recruited, no player slot). party.h read_seat accepts a buddy seat with a character and no id.
+- **Seat gaps** (a seat below the last player's with no player, e.g. a bot where someone left): players = last
+  player's seat + 1, GO byte 7 = human_mask, and begin() marks the empty seats gone from frame 1 (left_at = 1, no
+  unjoin), so nobody waits for them; voters skip gone seats (ls_vote voters(f,players), by frame: same on every copy).
+  seats_frame gives a player without a body their own seat's character first (lsnet::seat_char, set at op 13).
+- **Cards:** the head is lower (y - height*.06), a player's card is framed in their spray colour (online.cpp
+  lobby_border), a bot's card shows its head.
+- Bench (all 0 splits): 2 players + bot (Short Trip picked on the page); host alone + bot (party of 2 on the road);
+  3 copies with copy 2 leaving and a bot in seat 2 (players 3, mask 5, voters 5, player 3 keeps character 3);
+  plain 2 players at 30 ms. Picker: RANDOM CHARACTER rerolls, REMOVE BOT removes (its menu closing on a real click
+  not yet seen).
+
 **2026-12-08: v0.6.4 released** (zip sha256 f5afe23004c397f6e404cd1188100283f67edd8b9035207ca78a5af3b8ed10a6): the real two-PC splits found and fixed. Next: a real two-PC run.
 
 **The fixes in 0.6.4:** Two test copies given the owner's own

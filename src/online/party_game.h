@@ -27,7 +27,11 @@ static int local_slot(){
     return -1;
 }
 static bool occupied(int i){return i>=0&&i<4&&(seats[i].id||(!lobby_id&&i==0));}
-static bool editable(int i){return occupied(i)&&!party_active&&(hosting||i==local_slot());}
+// A bot: a buddy seat (2-4) with a character but no player. It joins the run as an AI party member (the same way on
+// every copy in lockstep: the seats go out before GO). Only the host (or a player alone) adds and changes bots.
+static bool is_bot(int i){return i>=1&&i<4&&!seats[i].id&&seats[i].character.name[0];}
+// a seat its player can change; a bot's, the host's (or a solo player's)
+static bool editable(int i){return !party_active&&((occupied(i)&&(hosting||i==local_slot()))||(is_bot(i)&&(!lobby_id||hosting)));}
 static bool engine_valid(const Character &c){
     if(!content_catalog.appearance(c))return false;
     if(game_mode&&c.name[0]){
@@ -102,6 +106,17 @@ static Character roll(){
     FN(0x42c6b0,void,int)(255);Character c=describe(tmp);
     memcpy(tmp,saved,sizeof(saved));*(void**)0x71e0f4=perk;*(void**)0x71e0f0=trait;return c;
 }
+// an empty buddy seat clicked: a bot sits there (a random character); its card opens its picker (REMOVE BOT there)
+static void add_bot(int i){
+    if(i<1||i>3||party_active||(lobby_id&&!hosting)||occupied(i)||is_bot(i))return;
+    seats[i]={};seats[i].character=roll();if(hosting)push_roster();
+    char t[64];snprintf(t,sizeof(t),"lobby: bot in seat %d",i+1);log_line(t);
+}
+static void remove_bot(int i){
+    if(!is_bot(i)||party_active||(lobby_id&&!hosting))return;
+    seats[i]={};if(hosting)push_roster();
+    char t[64];snprintf(t,sizeof(t),"lobby: bot left seat %d",i+1);log_line(t);
+}
 // The game's Leader and Buddy tabs preview these reserved custom-character slots.
 static constexpr int run_draft_slots[]={255,254};
 static auto &start_chars_created=*(int*)0x7d19a0;
@@ -135,19 +150,19 @@ static void prepare_run_setup(){
         run_setup.players[i]=seats[i].id;
         int slot=run_draft_slots[i];
         memcpy(run_setup.old_drafts[i],custom(slot),sizeof(run_setup.old_drafts[i]));
-        if(occupied(i)&&seats[i].character.name[0]){
+        if((occupied(i)||is_bot(i))&&seats[i].character.name[0]){
             FN(0x42c6b0,void,int)(slot);
             apply_character(custom(slot),seats[i].character,true);
         }
     }
     *(void**)0x71e0f4=perk;*(void**)0x71e0f0=trait;
-    if(lobby_id||occupied(1))solo_start=!occupied(1);
+    if(lobby_id||occupied(1)||is_bot(1))solo_start=!(occupied(1)||is_bot(1));
 }
 static bool has_run_draft(int i){
     return i>=0&&i<2&&run_setup.prepared&&run_setup.lobby==lobby_id&&run_setup.players[i]==seats[i].id;
 }
 static bool starting_slot(int i){
-    return occupied(i)||(i==1&&!lobby_id&&has_run_draft(i)&&!solo_start);
+    return occupied(i)||is_bot(i)||(i==1&&!lobby_id&&has_run_draft(i)&&!solo_start);
 }
 static int create_starting_character(int i){
     if(!starting_slot(i))return 0;
@@ -182,7 +197,7 @@ static void broadcast(Type type,const uint8_t *data,size_t size){
 }
 static bool freeze_party(){
     // Validate every local/remote pick again before applying any of them to a run.
-    for(int i=0;i<4;i++)if(occupied(i)){
+    for(int i=0;i<4;i++)if(occupied(i)||is_bot(i)){
         if(i<2&&has_run_draft(i)&&!engine_valid(describe(custom(run_draft_slots[i])))){
             set_status("The setup character uses cosmetics outside this mod pack. Choose a supported character.");return false;
         }
@@ -221,24 +236,38 @@ static void enter_town(){
     uint8_t mode=1;if(hosting)broadcast(Type::Activity,&mode,1);
     town_session=true;FN(0x472010,void,void)();
 }
+// The game's setup screen (to-gamestart-setup, 0x459c60) with only its Game Mode tab: the same steps as the game's
+// layout (0x459900), less the Leader and Buddy tabs (the lobby cards are the characters)
+static void __cdecl mode_screen_layout(){
+    if(!*(int*)0x7d19a0){ // (the setup drafts, as the game makes them the first time)
+        FN(0x475710,void,void)();FN(0x42c6b0,void,int)(255);FN(0x42c6b0,void,int)(254);FN(0x475720,void,void)();*(int*)0x7d19a0=1;
+    }
+    FN(0x478ab0,void,void)();FN(0x476b10,void,int)(1);
+    FN(0x478c20,void,void*)((void*)0x475140);FN(0x478c30,void,void*)((void*)0x4599e0); // Start, and Back
+    FN(0x478bc0,void,const char*,void*)((const char*)0x4d5a34,(void*)0x4592b0); // "Game Mode", its page
+    auto start=FN(0x478c40,uint8_t*,int)(1);
+    if(start&&FN(0x458cb0,uint8_t,void)()){start[0xbd]=1;*(const char**)(start+0xc8)=(const char*)0x4d5a3e;*(int*)(start+8)=0;} // (a locked mode: no Start)
+}
+static void open_mode_screen(){
+    FN(0x478190,void,int)(0xb);FN(0x478b10,void,void)();FN(0x48ae20,void,void*)((void*)mode_screen_layout);
+}
 static void enter_run(){
     if(lobby_id&&!hosting)return;
     // lockstep with guests in the lobby: START begins the shared run on every copy at once (ls_net.h). The seats'
     // characters are checked and the missing ones rolled here, and the final roster goes out before GO.
-    if(ls_online&&lobby_id&&hosting&&[]{for(auto &p:peers)if(p.connection&&p.session.phase==drnet::Phase::Ready)return true;return false;}()){
-        // START marks the host ready; the run starts after everyone's READY UP and a 5-second countdown
-        // (lsnet::lobby_tick, then ls_lobby_go). START again cancels.
-        if(lsnet::ready_mask&1){lsnet::ready_mask&=uint8_t(~1u);set_status("Start cancelled.");log_line("lockstep lobby: host cancelled the start");return;}
-        if(const char *t=getenv("DRTC_LS_TEST_MODE")){ // TEST ONLY: this mode, without the mode screen
+    // a lockstep lobby: PICK GAME MODE opens the game's own Game Mode page (its big buttons with icons). Its Start
+    // keeps the mode and comes back here (the session handler is wrapped to ask party action 60 first); the run
+    // starts once everyone, the host too, has pressed READY UP (lsnet::lobby_tick, then ls_lobby_go).
+    if(ls_online&&lobby_id&&hosting){
+        if(const char *t=getenv("DRTC_LS_TEST_MODE")){ // TEST ONLY: this mode, without the mode screen (and ready)
             lsnet::mode=std::max(0,lsnet::mode_index(t));lsnet::ready_mask|=1;log_line("lockstep lobby: host pressed START (test mode)");return;
         }
-        // the game's own mode screen (game-select.df's new-gamestart, without the save-slot menus: the shared run
-        // lives in SharedSlot, so no save of the host's is offered for deleting). Its Start posts the new session
-        // natively; the session handler is wrapped (once per VM) to ask party action 60 first, which keeps the mode,
-        // marks the host ready and returns to the lobby instead of starting a run alone.
+        lsnet::ready_mask&=uint8_t(~1u); // (choosing again: ready again after)
         clean_title_history();log_line("lockstep lobby: host chooses the mode");
         lsnet::ensure_lobby_wrap();
-        char c[96];snprintf(c,sizeof(c),"%d saveslot! 0 26 dr-party-action drop to-gamestart-setup",lsnet::SharedSlot);eval_local(c);
+        // (SharedSlot: the shared run's slot, so no save of the host's is touched; 26: the setup drafts as usual)
+        char c[96];snprintf(c,sizeof(c),"%d saveslot! 0 26 dr-party-action drop",lsnet::SharedSlot);eval_local(c);
+        open_mode_screen();
         return;
     }
     clean_title_history();
@@ -309,12 +338,14 @@ static int friend_page;
 static void party_number(void *vm){
     int op=FN(0x425560,int,void*)(vm);
     // a lockstep new run (start-game1): every copy recruits the lobby seats' characters, from the same seat list
-    if(lsnet::start_new&&(lsnet::loading||(lsnet::active&&!lsnet::over))&&(op==12||op==13||op==14)){
+    if(lsnet::start_new&&(lsnet::loading||(lsnet::active&&!lsnet::over))&&(op==12||op==13||op==14||op==110)){
         int arg=FN(0x425560,int,void*)(vm),result=0;
         if(op==14)result=1;
-        else if(arg>=0&&arg<lsnet::players&&occupied(arg)){
+        else if(op==110)result=is_bot(arg);
+        else if(arg>=0&&arg<4&&((arg<lsnet::players&&occupied(arg))||is_bot(arg))){
             if(op==12)result=1;
-            else{int id=FN(0x429a10,int,void)();if(id>0)apply_character(FN(0x428ae0,uint8_t*,int)(id),seats[arg].character,true);result=id;}
+            else{int id=FN(0x429a10,int,void)();if(id>0)apply_character(FN(0x428ae0,uint8_t*,int)(id),seats[arg].character,true);result=id;lsnet::seat_char[arg]=id;
+                char t[96];snprintf(t,sizeof(t),"lockstep start: seat %d (%s) is character %d",arg+1,is_bot(arg)?"bot":"player",id);log_line(t);}
         }
         FN(0x424b00,void,void*,int)(vm,result);return;
     }
@@ -324,9 +355,9 @@ static void party_number(void *vm){
     if(op==60){
         FN(0x425560,int,void*)(vm);int result=0;
         {char t[120];snprintf(t,sizeof(t),"lockstep lobby: new session asked (need %d active %d loading %d)",lsnet::lobby_need(),lsnet::active,lsnet::loading);log_line(t);}
-        if(ls_online&&lobby_id&&hosting&&lsnet::lobby_need()&&!lsnet::active&&!lsnet::loading){
+        if(ls_online&&lobby_id&&hosting&&!lsnet::active&&!lsnet::loading){
             // (no script calls from inside this one: the mode is read on the next tick, ls_net.h lobby_tick)
-            restore_run_setup();lsnet::ready_mask|=1;lsnet::back_to_title=true;result=1;
+            restore_run_setup();lsnet::back_to_title=true;result=1; // (the host still readies up in the lobby)
         }
         FN(0x424b00,void,void*,int)(vm,result);return;
     }
@@ -370,6 +401,9 @@ static void party_number(void *vm){
     if(op==98){filecheck::state=1;filecheck::run(nullptr);FN(0x424b00,void,void*,int)(vm,int(filecheck::findings.size()));return;}
     if(op==62){FN(0x424b00,void,void*,int)(vm,invite_code::copy(arg==1));return;}
     if(op==63){FN(0x424b00,void,void*,int)(vm,invite_code::join());return;}
+    // bots (before the progression's range, 35 and up): 110 is seat arg a bot, 111 REMOVE BOT (the picker's seat)
+    if(op==110){FN(0x424b00,void,void*,int)(vm,is_bot(arg));return;}
+    if(op==111){remove_bot(selected_seat);FN(0x424b00,void,void*,int)(vm,0);return;}
     if(op>=35){FN(0x424b00,void,void*,int)(vm,progress_action(op,arg));return;}
     switch(op){
     case 0: result=local_slot();break;
@@ -389,7 +423,7 @@ static void party_number(void *vm){
     case 10: result=lobby_id?(hosting?1:2):0;break;
     case 11: result=open_lobby;break;
     case 12: result=starting_slot(arg);break;
-    case 13: result=create_starting_character(arg);mission_character(arg,result);break;
+    case 13: result=create_starting_character(arg);if(!is_bot(arg))mission_character(arg,result);break; // (a bot isn't a player's survivor)
     case 14: if((!lobby_id||hosting)&&(lobby_id||seats[0].character.name[0])){
         result=party_active||freeze_party();if(result&&!town_session&&!in_shared_run){
             in_shared_run=true;setup_announced=false;uint8_t activity=2;if(hosting)broadcast(Type::Activity,&activity,1);
@@ -439,7 +473,7 @@ static void party_label(void *vm){
     // CHECK GAME FILES (filecheck.h): 20 = finding i ("" past the end), 21 = the summary; long paths, not cut to 40
     if(op==20||op==21){const char *t=op==21?filecheck::summary:i>=0&&size_t(i)<filecheck::findings.size()?filecheck::findings[i].c_str():"";
         FN(0x424b80,void,void*,const char*)(vm,filecheck::done()?t:"");return;}
-    if(op==0&&i>=0&&i<4)s=occupied(i)?persona(seats[i].id):"Empty seat";
+    if(op==0&&i>=0&&i<4)s=occupied(i)?persona(seats[i].id):is_bot(i)?"Bot":"Empty seat";
     if(op==1&&i>=0&&i<4)s=seats[i].character.name[0]?seats[i].character.name:"?";
     if(op==2&&i>=0&&i<96&&engine_valid(describe(custom(i+2))))s=(char*)custom(i+2)+28;
     Character entry{};if(op==3&&i>=0&&i<library_size()){entry=library_character(i);if(engine_valid(entry))s=entry.name;}
@@ -542,7 +576,7 @@ static void draw_head(const Character &character,int seat,double x,double y,doub
 static void draw_character_card(uint8_t *button,const Character &character,int seat){
     const double x=*(float*)(button+0x10),y=*(float*)(button+0x14);
     const double height=FN(0x404e20,float,void)()*.1;
-    draw_head(character,seat,x,y-height*.17,height/35.);
+    draw_head(character,seat,x,y-height*.06,height/35.); // (low enough that the hair clears the card's frame)
     // The button draws its name after the callback, below the portrait.
     FN(0x409ca0,void,double,double)(x,y+height*.25);
 }
@@ -553,21 +587,30 @@ static int card(void *button,int event){
     if(event==3){
         FN(0x47acf0,int,void*,int)(b,event);
         if(editable(i))picker_pending=i;
-        else if(!occupied(i)&&(!lobby_id||hosting))command=3;
+        else if(!occupied(i)&&!is_bot(i))add_bot(i);
         return 1;
     }
     if(event==7&&tag==0&&at_title()){version_label();join_notice_label();if(lobby_id&&!hosting&&host_setting_up&&!party_active)setup_waiting_label();}
     if(event==7&&tag<4){
         const auto &c=seats[i].character;
-        if(occupied(i)&&c.name[0]&&engine_valid(c))draw_character_card(b,c,i);
+        if((occupied(i)||is_bot(i))&&c.name[0]&&engine_valid(c))draw_character_card(b,c,i);
         // your vote tag, on the right of your card; in a lockstep lobby only once you're ready (the ready mark)
         if(occupied(i)&&(!ls_online||!lobby_id||lsnet::active||(lsnet::ready_mask&(1u<<i))))lobby_tag(b,i);
+        int r=FN(0x47acf0,int,void*,int)(b,event);
+        if(occupied(i))lobby_border(b,i); // (a player's card: framed in their spray colour)
+        return r;
     }
     return FN(0x47acf0,int,void*,int)(b,event);
 }
 static void leave_lobby(){if(lobby_id&&!pending_call)leave(true);}
 static void open_extra(){eval_local("dr-extra");}
 static void invite(){if(guest_on_road&&!hosting){road_pause_key();return;}command=3;}
+static void ready_up(){ // READY UP (everyone in a lockstep lobby; the host after picking the mode)
+    if(!ls_online||!lobby_id||party_active||lsnet::active||lsnet::loading)return;
+    if(!hosting){lsnet::toggle_ready();return;}
+    if(lsnet::mode<0&&!(lsnet::ready_mask&1)){set_status("Pick a game mode first.");return;}
+    lsnet::ready_mask^=1;log_line(lsnet::ready_mask&1?"lockstep lobby: host ready":"lockstep lobby: host not ready");
+}
 static void toggle(){if(guest_on_road&&!hosting)eval_local("dr-road-roster");else if(ls_online&&lobby_id&&!hosting&&!party_active)lsnet::toggle_ready();else command=6;}
 static uint8_t *title_control(void *callback,int tag=-1){
     for(int i=0;i<*(int*)0x6ca2e0;i++){
@@ -581,7 +624,7 @@ static void kick_selected();
 static bool online_control(uint8_t *b){
     auto action=*(void**)(b+0xe8);
     return *(void**)(b+0xe4)==(void*)card||(*(uintptr_t*)(b+0xe4)==0x47b960&&
-        (action==(void*)invite||action==(void*)toggle||action==(void*)leave_lobby||action==(void*)kick_selected));
+        (action==(void*)invite||action==(void*)toggle||action==(void*)ready_up||action==(void*)leave_lobby||action==(void*)kick_selected));
 }
 static bool free_area(float x,float y,float w,float h,const uint8_t *first=nullptr,const uint8_t *second=nullptr,bool include_online=false){
     float sw=FN(0x404e00,float,void)(),sh=FN(0x404e20,float,void)();
@@ -603,7 +646,7 @@ static bool place_extra_in_menu(uint8_t *button){
     for(int i=0;i<*(int*)0x6ca2e0;i++){
         auto b=btn(i);auto label=*(const char**)(b+0xc8);
         if(!label||b[0xbd])continue;
-        for(int j=0;j<3;j++)if(!strcmp(label,labels[j])&&
+        for(int j=0;j<3;j++)if((!strcmp(label,labels[j])||(j==0&&*(void**)(b+0xe8)==(void*)enter_run))&&
             std::abs(*(float*)(b+16)-x*sw)<1&&std::abs(*(float*)(b+20)-(y+j*step)*sh)<1&&
             std::abs(*(float*)(b+32)-w*sw)<1&&std::abs(*(float*)(b+36)-h*sh)<1)rows[j]=b;
     }
@@ -639,6 +682,19 @@ static void title_layout(){
             *(void**)(b+0xe8)=(void*)actions[i];*(int*)(b+8)=128;
         }
         extra_in_menu=place_extra_in_menu(action_button("EXTRA",open_extra));
+    }
+    if(!title_control((void*)ready_up)&&title_control((void*)leave_lobby))action_button("READY UP",ready_up);
+    if(auto b=title_control((void*)enter_run)){
+        static const char *native;static bool hidden;if(!native)native=*(const char**)(b+0xc8);
+        static char label[48];
+        const bool ls_lobby=ls_online&&lobby_id&&!party_active;
+        if(ls_lobby){
+            snprintf(label,sizeof(label),"%s",lsnet::mode<0?"PICK GAME MODE":lsnet::mode_titles[lsnet::mode]);
+            *(const char**)(b+0xc8)=label;b[0xbe]=!hosting;
+        }else{*(const char**)(b+0xc8)=native;b[0xbe]=0;}
+        const bool hide_it=ls_lobby&&!hosting&&lsnet::mode<0;
+        if(hide_it&&!hidden){hidden=true;b[0xbd]=1;*(float*)(b+24)=-4.f*FN(0x404e00,float,void)();}
+        else if(!hide_it&&hidden){hidden=false;b[0xbd]=0;*(float*)(b+24)=0;}
     }
     auto extra=title_control((void*)open_extra);
     if(!extra)return;
@@ -688,8 +744,14 @@ static void title_layout(){
             }else hide(update_button);
         }
     }
-    uint8_t *actions[]={title_control((void*)invite),title_control((void*)toggle),title_control((void*)leave_lobby)};
-    for(auto b:actions)hide(b);
+    const bool ls_lobby=ls_online&&lobby_id&&!party_active;
+    uint8_t *every[]={title_control((void*)invite),title_control((void*)toggle),title_control((void*)ready_up),title_control((void*)leave_lobby)};
+    for(auto b:every)if(b)hide(b);
+    uint8_t *actions[4];int count=0;
+    actions[count++]=every[0];
+    if(!(ls_lobby&&!hosting))actions[count++]=every[1]; // (a lockstep guest's ready is READY UP)
+    if(ls_lobby&&every[2])actions[count++]=every[2];
+    if(lobby_id)actions[count++]=every[3];
     float offset=0;
     while(offset<.72f&&!free_area(.5f,.18475f+offset,3*lobby_column_pitch+lobby_column_width,.21f))offset+=.035f;
     bool full=offset<.72f;
@@ -697,7 +759,6 @@ static void title_layout(){
         if(full)show(b,lobby_column_center(j%4,4),(j<4?.18425f:.102f)+offset,lobby_column_width,j<4?.10f:.044f);
         else hide(b);
     }
-    const int count=lobby_id?3:2;
     constexpr float action_height=.045f;
     float action_y=.267f+offset;
     bool row_fits=full;
@@ -745,6 +806,11 @@ static void party_frame(){
     if(!party_active)memset(progress_baseline,-1,sizeof(progress_baseline));
     static bool library_loaded;if(!library_loaded){library_loaded=true;eval_local("gstats{ load } filesave{ load-custchars }");}
     title_layout();
+    if(!party_active&&(!lobby_id||hosting)){
+        bool changed=false;
+        for(int i=0;i<4;i++)if(occupied(i)&&!seats[i].character.name[0]){seats[i].character=roll();changed=seats[i].character.name[0]!=0||changed;}
+        if(changed&&hosting)push_roster();
+    }
     if(picker_pending>=0){
         int seat=picker_pending;picker_pending=-1;
         if(editable(seat)){
@@ -755,9 +821,10 @@ static void party_frame(){
     }
     static uint64_t refresh;uint64_t now=GetTickCount64();if(now-refresh<100)return;refresh=now;
     for(int i=0;i<4;i++){
-        char nick[20];portable_text(nick,sizeof(nick),occupied(i)?persona(seats[i].id):"EMPTY");
+        char nick[20];portable_text(nick,sizeof(nick),occupied(i)?persona(seats[i].id):is_bot(i)?"BOT":"EMPTY");
         snprintf(name_labels[i],sizeof(name_labels[i]),"%s %d  %.15s",i?"BUDDY":"LEADER",i+1,nick);
-        snprintf(character_labels[i],sizeof(character_labels[i]),"%.17s",seats[i].character.name[0]?seats[i].character.name:"?");
+        snprintf(character_labels[i],sizeof(character_labels[i]),"%.17s",seats[i].character.name[0]?seats[i].character.name:
+                 i&&!occupied(i)&&(!lobby_id||hosting)?"+ ADD BOT":"?");
         uppercase_title_label(name_labels[i]);
         uppercase_title_label(character_labels[i]);
     }
@@ -766,6 +833,11 @@ static void party_frame(){
             *(const char**)(b+0xc8)=road_state==RoadPaused?"RESUME ROAD":"PAUSE ROAD";
             b[0xbe]=road_state==RoadUnavailable;
         }else{*(const char**)(b+0xc8)="INVITE FRIENDS";b[0xbe]=0;}
+    }
+    if(auto b=title_control((void*)ready_up)){
+        int k=hosting?0:lsnet::my_seat();
+        *(const char**)(b+0xc8)=k>=0&&(lsnet::ready_mask&(1u<<k))?"READY!":"READY UP";
+        b[0xbe]=hosting&&lsnet::mode<0; // (the host picks the mode first)
     }
     if(auto b=title_control((void*)toggle))*(const char**)(b+0xc8)=guest_on_road?"ROAD ROSTER":lobby_id&&!hosting?(ls_online?(lsnet::my_seat()>0&&(lsnet::ready_mask&(1u<<lsnet::my_seat()))?"READY!":"READY UP"):"GUEST"):open_lobby?"OPEN LOBBY: ON":"OPEN LOBBY: OFF";
 }

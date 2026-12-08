@@ -108,12 +108,13 @@ static int dir(const lockstep::Pad &p){
 }
 static bool pressed(const lockstep::Pad &now,const lockstep::Pad &before,uint32_t bit){return (now.buttons&bit)&&!(before.buttons&bit);}
 // players with a character on the road vote (all of them if nobody has one)
-static uint8_t voters(int players){
+static uint8_t voters(uint32_t f,int players){
+    uint8_t here=0;for(int k=0;k<players;k++)if(!lsnet::gone(k,f))here|=uint8_t(1u<<k); // (not a seat without a player, nor one who left)
     uint8_t m=0;for(int k=0;k<players;k++)if(rd(0x9e20e8+4*k))m|=uint8_t(1u<<k);
-    return m?m:uint8_t((1u<<players)-1);
+    m&=here;return m?m:here;
 }
 static void open(uint32_t f,int players){
-    id=f;first_vote=decided_at=0;winner=-1;applied=tie=false;members=voters(players);
+    id=f;first_vote=decided_at=0;winner=-1;applied=tie=false;members=voters(f,players);
     static const bool spread=getenv("DRTC_LS_VOTE_SPREAD")!=nullptr; // TEST ONLY: player k's cursor starts on choice k (ties)
     for(int k=0;k<4;k++){cursor[k]=spread?k%count:0;picks[k]=-1;}
     eventvote::load_paint();dice::clear();
@@ -163,7 +164,7 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
         clicks(f,in,players);
         for(int k=0;k<players;k++)if(!(keep[k].buttons&MouseClick))in[k].buttons|=keep[k].buttons&MouseBits;
     }
-    if(players<2||!eventvote::modal()){if(id)close();for(int k=0;k<4;k++)last[k]=in[k];return;}
+    if(players<1||!eventvote::modal()){if(id)close();for(int k=0;k<4;k++)last[k]=in[k];return;} // (alone too: the one vote decides, and the mouse works the same)
     if(id&&applied){
         if(eventvote::num(0x17a0)){for(int k=0;k<4;k++){last[k]=in[k];in[k]={};}return;} // the game hasn't taken it yet
         close(); // taken: whatever page comes next gets a new vote

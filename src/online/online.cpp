@@ -135,7 +135,7 @@ static bool receive_road_hud(const drnet::Packet &p);
 static void update_online_ui();
 static void update_tick();
 static void version_label();
-static void lobby_tag(uint8_t *card,int seat);
+static void lobby_tag(uint8_t *card,int seat);static void lobby_border(uint8_t *card,int seat);
 static void setup_waiting_label();
 namespace text_size {static void menu_button_gaps();}
 namespace mission { static void clear_followers(); static uint64_t monotonic_us(); }
@@ -844,7 +844,8 @@ static void poll_messages(Peer &peer,uint64_t now){
             }
             if(valid&&packet.type==Type::Hello){
                 if(game_mode)valid=send_wait_policy(peer);
-                if(valid){seats[1+(&peer-peers)].id=peer_id;push_roster();}
+                if(valid){auto &seat=seats[1+(&peer-peers)];if(!party_active&&!seat.id)seat={}; // (a bot there makes room)
+                    seat.id=peer_id;push_roster();}
                 if(valid&&peer.connection&&party_active)valid=restore_guest(peer)&&recovery_snapshot(peer);}
             if(valid&&packet.type==Type::Ready&&game_mode&&!host_missing&&!preview_matches(lobby_id)){
                 message->Release();leave();set_status("Host upgrades changed before joining. Review them again.");continue;
@@ -1265,6 +1266,19 @@ static void lobby_tag(uint8_t *card,int seat){
     uint8_t keep[96];memcpy(keep,(void*)0x4d10c0,sizeof(keep));
     eventvote::paint::tag(eventvote::particles+63,seat,x+w*.25f,y-2*pixel,pixel,uint64_t(seat+1)*1000003u+4242u); // centred on the card's 3/4 line
     memcpy((void*)0x4d10c0,keep,sizeof(keep));
+}
+// Death Road Together: a player's lobby card framed in their spray colour (drawn over the card's own grey frame)
+static void lobby_border(uint8_t *card,int seat){
+    if(seat<0||seat>3)return;
+    eventvote::load_paint();if(!eventvote::particles)return;
+    eventvote::dice::solid=eventvote::particles+63;
+    const float x=*(float*)(card+0x10),y=*(float*)(card+0x14),w=*(float*)(card+0x20),h=*(float*)(card+0x24);
+    const float t=std::max(1.f,std::floor(h/26.f))*2.f,l=std::round(x-w*.5f),top=std::round(y-h*.5f),r=std::round(x+w*.5f),b=std::round(y+h*.5f);
+    const float *c=eventvote::paint::inks[seat];
+    uint8_t keep[96];memcpy(keep,(void*)0x4d10c0,sizeof(keep));
+    eventvote::dice::rect(l,top,r-l,t,c[0],c[1],c[2],1);eventvote::dice::rect(l,b-t,r-l,t,c[0],c[1],c[2],1);
+    eventvote::dice::rect(l,top,t,b-top,c[0],c[1],c[2],1);eventvote::dice::rect(r-t,top,t,b-top,c[0],c[1],c[2],1);
+    memcpy((void*)0x4d10c0,keep,sizeof(keep));FN(0x47c7d0,void,void)();
 }
 // Death Road Together: the mod's version and protocol, tiny in the title screen's top-left corner ("v2.0.0  p27"),
 // so everyone can see they're on the same build (the version is the installed package's, overlay-manifest.json).

@@ -8,8 +8,8 @@ defer dr-library
 0 value dr-library-mode
 0 value dr-friend-offset
 0 value dr-joining-friend
-: dr-pick-random 0 2 dr-party-action drop ;
-: dr-pick-auto 0 3 dr-party-action drop ;
+: dr-pick-random 0 2 dr-party-action drop dr-party-picker ;
+: dr-remove-bot 0 111 dr-party-action drop dr-close ;
 : dr-pick-edited 0 9 dr-party-action 0= if "Character unavailable in this mod pack. No files can be transferred." topmsg then ;
 : dr-edit-pick 0 8 dr-party-action drop ;
 : dr-save-pick 0 21 dr-party-action args( slot ) <- slot if ($ "Saved to custom slot " .. <- slot $) else "Custom character pages are full." then topmsg ;
@@ -35,7 +35,7 @@ last to dr-library
  dr-panel "CHOOSE SURVIVOR" cyoa-title!
  0 7 dr-party-action dup 0 dr-party-label text! 1 dr-party-label +crtext
  choice( "LOAD CUSTOM CHARACTER" )choice: dr-custom-library
- choice( "ROLL RANDOM" )choice: dr-pick-random
+ choice( "RANDOM CHARACTER" )choice: dr-pick-random
  choice( "UNLOCKED RARES" )choice: dr-rare-library
  0 7 dr-party-action 46 dr-party-action if
   choice( "EDIT IN CHARACTER MAKER" )choice: dr-edit-pick
@@ -44,7 +44,7 @@ last to dr-library
  0 25 dr-party-action if
   choice( "USE CHARACTER MAKER RESULT" )choice: dr-pick-edited
  then
- choice( "LET THE GAME PICK" )choice: dr-pick-auto
+ 0 7 dr-party-action 110 dr-party-action if choice( "REMOVE BOT" )choice: dr-remove-bot then
  choice( "BACK" )choice back-esc ;
 last to dr-party-picker
 : dr-pick-self 0 0 dr-party-action 0 max 1 dr-party-action if dr-party-picker then ;
