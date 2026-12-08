@@ -33,8 +33,8 @@ You don't need to download anything again. When a new version is out, a pulsing 
 
 ## Playing together
 
-1. **The host (player 1) presses INVITE FRIENDS.** Then either:
-   - **STEAM FRIENDS**: pick friends from the list. They accept the Steam invite.
+1. **The host (player 1) presses INVITE FRIENDS.** Steam's own invite window opens (if the Steam overlay is on): pick friends there. Behind it is the mod's invite screen:
+   - **STEAM FRIENDS**: pick friends from the mod's list instead. They accept the Steam invite.
    - **COPY FRIEND CODE**: send the code (`DRT-...`) to friends. They copy it, press **INVITE FRIENDS** (or EXTRA's multiplayer settings) and choose **JOIN WITH FRIEND CODE**. **NEW FRIEND CODE** makes a new one, so old codes stop working.
 2. **Everyone picks their survivor** by clicking their own card.
 3. **Friends press READY UP.** A paint blob in your colour shows on your card when you're ready (P1 gold, P2 purple, P3 cyan, P4 green).
@@ -46,7 +46,7 @@ You don't need to download anything again. When a new version is out, a pulsing 
 
    ![The countdown](docs/images/lobby-countdown.png)
 
-**In the run:** Esc opens a pause menu on your screen only. The run keeps going for everyone else, so be quick. **LEAVE THE RUN** takes you back to the title. When a run ends, everyone goes back to the lobby and can start another.
+**In the run:** the mouse works in the menus: point at a choice to move your cursor there and click to vote, click the game's own buttons, and click in the pause menu. Esc opens a pause menu on your screen only. The run keeps going for everyone else, so be quick. **LEAVE THE RUN** takes you back to the title. When a run ends, everyone goes back to the lobby and can start another.
 
 **Votes.** Road events are voted on. Your vote lands on your choice as a spray-paint tag in your colour.
 

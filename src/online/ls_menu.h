@@ -39,6 +39,14 @@ static void draw(){
     }
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
 }
+// the row under the mouse (our own pointer: this menu is ours alone), -1 for none; the same boxes draw() uses
+static int row_at_mouse(){
+    const auto &m=lsvote::ptr;if(!m.in)return -1;
+    const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
+    const float pw=150*u,ph=70*u,px=std::round(w*.5f-pw*.5f),py=std::round(h*.5f-ph*.5f);
+    for(int i=0;i<2;i++){float y=py+(33+i*14)*u;if(m.x>=px+8*u&&m.x<px+pw-8*u&&m.y>=y-2*u&&m.y<y+10*u)return i;}
+    return -1;
+}
 static bool pressed(const lockstep::Pad &now,uint32_t bit){return (now.buttons&bit)&&!(last.buttons&bit);}
 static int dir(const lockstep::Pad &p){return p.axes[1]<-16000||(p.buttons&(1u<<11))?-1:p.axes[1]>16000||(p.buttons&(1u<<12))?1:0;}
 // each frame end in the shared run, with our own pad: returns 1 to leave the run; the pad the game gets is neutral
@@ -47,6 +55,7 @@ static int pad(lockstep::Pad &mine,uint32_t f){
     static bool once;if(!once){once=true;
         if(auto s=getenv("DRTC_LS_TEST_PAUSE"))test_open=uint32_t(atoi(s));
         if(auto s=getenv("DRTC_LS_TEST_LEAVE"))test_leave=uint32_t(atoi(s));}
+    lsvote::sample();
     lockstep::Pad now=mine;mine.buttons&=~(1u<<6);
     int result=0;
     if(test_open&&f==test_open){open=true;sel=0;confirm=false;{char t[96];snprintf(t,sizeof(t),"lockstep menu: open (test), state %x",((int(__cdecl*)())uintptr_t(0x4069e0))());log_line(t);}}
@@ -56,8 +65,10 @@ static int pad(lockstep::Pad &mine,uint32_t f){
         if(!bot&&pressed(now,1u<<6)){open=true;sel=0;confirm=false;now.buttons|=1u<<0;} // (A held from Start doesn't pick)
     }else if(!bot){
         int d=dir(now);if(d&&d!=dir(last)){sel=(sel+d+2)%2;confirm=false;}
+        int row=row_at_mouse();bool click=row>=0&&lsvote::ptr.click;
+        if(row>=0&&row!=sel&&(lsvote::ptr.moved||click)){sel=row;confirm=false;}
         if(pressed(now,1u<<6)||pressed(now,1u<<1))open=false;
-        else if(pressed(now,1u<<0)||pressed(now,1u<<2)){
+        else if(pressed(now,1u<<0)||pressed(now,1u<<2)||click){
             if(sel==0)open=false;
             else if(confirm)result=1;
             else confirm=true;
@@ -71,6 +82,30 @@ static int pad(lockstep::Pad &mine,uint32_t f){
 }
 }
 static int ls_menu_pad(lockstep::Pad &mine,uint32_t f){return lsmenu::pad(mine,f);}
+// The pointer in the shared run: the game hides the system one and draws its own from mouse events, which lockstep
+// keeps from it (they differ per PC), so ours is drawn here, on this screen only, for 3 s after the mouse moves.
+namespace lspointer {
+static void draw(){
+    const auto &m=lsvote::ptr;
+    if(!lockstep::clock_state.active||lsnet::over||!m.in||GetTickCount64()-lsvote::moved_at>3000)return;
+    eventvote::load_paint();eventvote::dice::solid=eventvote::particles+63;
+    uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
+    const float p=std::max(1.f,std::round(*(float*)0x4d14ac)),x=std::round(m.x),y=std::round(m.y);
+    // an arrow, 11 pixels tall: black edge, white inside
+    static const uint8_t rows[11]={1,2,3,4,5,6,7,8,5,2,1};
+    for(int r=0;r<11;r++){
+        float wide=rows[r]+1.f;
+        eventvote::dice::rect(x-p,y+(r-1)*p,(wide+1)*p,3*p,0,0,0,1);
+    }
+    for(int r=1;r<10;r++){
+        float wide=r<8?float(rows[r]-1):r==8?2.f:1.f;if(wide<1)continue;
+        eventvote::dice::rect(x,y+r*p,wide*p,p,1,1,1,1);
+    }
+    memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
+}
+}
+// the mouse over a vote choice (not while our pause menu covers it; the test bots only with the TEST ONLY switch)
+static void ls_vote_mouse(lockstep::Pad &mine,bool bot){if(!lsmenu::open&&(!bot||lsvote::test_mouse!=-1))lsvote::mouse(mine);}
 static void ls_menu_reset(){lsmenu::open=lsmenu::confirm=false;lsmenu::last={};}
 // Player rings (lockstep, drawing only): a faint ring in the player's vote colour (gold, magenta, cyan, green) at the
 // feet of each player's survivor, so everyone can tell who is who while walking. Drawn just before the room's things

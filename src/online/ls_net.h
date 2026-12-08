@@ -4,7 +4,8 @@
 // frame until it has every player's pad for the next one (input delay Delay frames), so all copies step together.
 static void eval_local(const char *word); // online.cpp
 static void ls_vote_step(uint32_t f,lockstep::Pad *in,int players); // ls_vote.h
-static int ls_menu_pad(lockstep::Pad &mine,uint32_t f); // ls_menu.h: the private pause menu (1: leave the run)
+static int ls_menu_pad(lockstep::Pad &mine,uint32_t f);
+static void ls_vote_mouse(lockstep::Pad &mine,bool bot); // ls_menu.h: our pointer on a vote, into our pad // ls_menu.h: the private pause menu (1: leave the run)
 static void (*ls_overlay)(); // ls_menu.h: drawn at the end of the game's own render pass while set
 static void ls_vote_reset();static void ls_menu_reset(); // ls_vote.h, ls_menu.h: a new run starts clean
 static void ls_sync_take(uint32_t f);static void ls_sync_split(int k,uint32_t f); // ls_sync.h: split reports
@@ -211,6 +212,7 @@ static void frame_end(uint32_t f){
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: I left the run (from frame %u)",f,at);log_line(t);
         return;
     }
+    ls_vote_mouse(mine,use_bot); // (the pointer over a vote choice: into our pad, so every copy sees it)
     if(hosting)tune_delay(f);
     for(uint32_t g=sent_to+1;g<=f+1+delay;g++)store(g,me,mine); // (a longer delay: the frames between get this pad too)
     // host: a correction goes on the newest frame of our pad, one nobody has yet (ls_sync.h)

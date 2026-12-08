@@ -144,6 +144,7 @@ static uint64_t last_poll;
 static bool engine_valid(const drnet::Character &c);
 static void party_frame();
 static void open_friend_picker();
+static void open_invites();
 static void push_roster();
 static bool receive_rare(const drnet::Character &c);
 static bool mission_receive(Peer &,const drnet::Packet &,bool soft_dropped=false);
@@ -235,6 +236,11 @@ API(bool,SteamAPI_ISteamMatchmaking_InviteUserToLobby,void*,uint64_t,uint64_t);
 API(void,SteamAPI_RegisterCallback,CCallbackBase*,int);
 API(bool,SteamAPI_ISteamMatchmaking_SetLobbyJoinable,void*,uint64_t,bool);
 API(int,SteamAPI_ISteamFriends_GetFriendRelationship,void*,uint64_t);
+API(void,SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog,void*,uint64_t);
+API(bool,SteamAPI_ISteamUtils_IsOverlayEnabled,void*);
+// the lobby the host opened Steam's own invite dialog for: the friends picked there (Steam lets only invited people
+// into a private lobby) are let in like the ones picked in our list
+static uint64_t steam_dialog_lobby;
 static bool joinable(bool value){
     return p_SteamAPI_ISteamMatchmaking_SetLobbyJoinable(matchmaking,lobby_id,value);
 }
@@ -433,7 +439,7 @@ static bool friend_and_allowed(uint64_t id){
 }
 static bool allowed(uint64_t id,bool authenticated){
     return !removed(id) && access_valid && authenticated && drnet::individual_steam_id(id) && id!=self_id && member(id) && (friend_and_allowed(id)||invite_code::holds_code(id)||(!hosting&&invite_code::joining[0]&&id==approved_host))
-        && (access.contains(id)||(hosting&&(open_lobby||granted(id)||invite_code::holds_code(id)))||(!hosting&&id==approved_host));
+        && (access.contains(id)||(hosting&&(open_lobby||granted(id)||invite_code::holds_code(id)||(steam_dialog_lobby&&steam_dialog_lobby==lobby_id&&friend_and_allowed(id))))||(!hosting&&id==approved_host));
 }
 static bool recovery_expired();
 static bool recovery_lobby;
@@ -726,7 +732,7 @@ static void poll_lobby(){
         listener=listen_private();if(!listener){leave();set_status("Steam relay listener unavailable.");return;}
         private_listener_created=true;
         set_status(open_lobby?"Lobby open to Steam friends.":"Private lobby ready.");
-        if(invite_after_create&&game_mode)open_friend_picker();
+        if(invite_after_create&&game_mode)open_invites();
     }else{
         LobbyEnter_t r{};
         if(!p_SteamAPI_ISteamUtils_GetAPICallResult(utils,call,&r,sizeof(r),LobbyEnter_t::k_iCallback,&failed)||failed||r.m_EChatRoomEnterResponse!=k_EChatRoomEnterResponseSuccess){clear_preview();approved_host=accepted_lobby=0;show_invite_status("Joining the private lobby failed. An invite may be required.");return;}
@@ -906,6 +912,9 @@ static bool init_steam(){
     BIND(SteamAPI_ISteamMatchmaking_RequestLobbyData);BIND(SteamAPI_ISteamMatchmaking_SetLobbyData);BIND(SteamAPI_ISteamMatchmaking_GetLobbyData);BIND(SteamAPI_ISteamMatchmaking_SetLobbyJoinable);
     BIND(SteamAPI_ISteamFriends_GetFriendRelationship);
 #undef BIND
+    // (optional: without them INVITE FRIENDS shows only our own list)
+    p_SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog=resolve<decltype(p_SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog)>(api,"SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
+    p_SteamAPI_ISteamUtils_IsOverlayEnabled=resolve<decltype(p_SteamAPI_ISteamUtils_IsOverlayEnabled)>(api,"SteamAPI_ISteamUtils_IsOverlayEnabled");
     int huser=p_SteamAPI_GetHSteamUser(),pipe=p_SteamAPI_GetHSteamPipe();client=p_SteamClient();
     if(!client||!huser||!pipe){set_status("Steam is not initialized. Keep Steam running and own DR2C.");return false;}
     user=p_SteamAPI_ISteamClient_GetISteamUser(client,huser,pipe,"SteamUser019");
@@ -923,6 +932,14 @@ static bool init_steam(){
     set_status("Steam ready. Invite a friend or open the lobby.");return true;
 }
 static void finish_vm_binding();
+// INVITE FRIENDS: Steam's own invite dialog (the overlay) over our invite screen (friend codes, our friend list:
+// still there when the overlay is off)
+static void open_invites(){
+    if(hosting&&lobby_id&&p_SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog&&p_SteamAPI_ISteamUtils_IsOverlayEnabled&&p_SteamAPI_ISteamUtils_IsOverlayEnabled(utils)){
+        steam_dialog_lobby=lobby_id;p_SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(friends_api,lobby_id);log_line("Steam invite dialog opened.");
+    }
+    if(game_mode)open_friend_picker();
+}
 // Tests only (two copies on one PC, tests/two_copies.ps1): DRTC_TEST_HOST creates a lobby and invites
 // everyone; DRTC_TEST_EVAL="ms:script|ms:script" runs game script at those times. Off unless set.
 static void bench_host(){
@@ -1034,7 +1051,7 @@ extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
                     if(open_lobby){for(auto &p:peers)if(p.connection&&p.session.phase==drnet::Phase::Ready)grant(p.peer_id);}
                     invite_after_create=false;open_lobby=!open_lobby;set_status(open_lobby?"Lobby open to Steam friends.":"Lobby is invite only.");
                 }
-            }else if(action==3&&lobby_id&&hosting&&!party_active){if(game_mode)open_friend_picker();}
+            }else if(action==3&&lobby_id&&hosting&&!party_active){open_invites();}
             else if(action==4&&!pending_call)leave(true);
             else if(action==5)load_access();
         }

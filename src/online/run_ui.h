@@ -218,7 +218,7 @@ template<uintptr_t State> static void render(){
     // lockstep's private menu goes over everything: drawn by the screen on top (an event over the room draws the
     // room first), or by any of ours when the screen on top isn't one of them
     if(ls_overlay&&(state()==int(State)||!wrapped(state())))ls_overlay();
-    if(state()==int(State)||!wrapped(state()))lssync::draw(); // OUT OF SYNC (lockstep)
+    if(state()==int(State)||!wrapped(state())){lssync::draw();lspointer::draw();} // OUT OF SYNC, our mouse pointer (lockstep)
     int seat=local_slot();if(!lobby_id||!party_active||run_ending||seat<0)return;
     int mask=hosting?int(living_seats()):mission::remote_living;
     if(mask<0||(mask&(1<<seat)))return;

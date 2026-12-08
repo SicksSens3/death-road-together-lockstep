@@ -1,5 +1,17 @@
 # Where we left off
 
+**2026-12-08 (not released; 0.6.3 must be packaged again): mouse in the run's menus, Steam's invite window, steadier maths.**
+- Mouse (src/online/ls_vote.h, ls_menu.h): the pointer goes into our pad (bits 24-29 the game button under it, bit 30 a
+  click), so every copy applies it at the same frame. Votes: hover moves your cursor, click votes. Other game buttons
+  (handlers in prog.exe only, never our title/lobby controls): a click presses them (handler(b,3)). Pause menu: hover
+  and click, local. The game hides the system pointer and never sees mouse events in lockstep, so we draw a pointer for
+  3 s after the mouse moves. The game's own hover highlight on its buttons doesn't follow the mouse (only clicks).
+  Bench: DRTC_TEST_MOUSE_VOTE=n, DRTC_TEST_MOUSE_CLICK=frame:LABEL; 2 and 3 players with lag: same frames, 0 splits.
+- INVITE FRIENDS opens Steam's invite dialog (ActivateGameOverlayInviteDialog) over our invite screen; the host lets in
+  any Steam friend who joins that lobby (it's private: only invited people get in). Bench: invite via the fake dialog joined.
+- dmath.h: sin/atan2/pow and the game's sinf replaced with bit-exact versions; x87 control word pinned.
+- Player rings sit at the feet and fade out in the dark.
+
 **2026-12-08 (0.6.3 packaged, not released): splits are checked every frame, reported and corrected** (src/online/ls_sync.h).
 A real two-PC test (0.6.2) split after a while (zombies in different places); two copies on one PC never split (same
 saves, different saves, different window sizes, bad network: all in sync), so the cause is something that differs

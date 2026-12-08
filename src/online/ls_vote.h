@@ -21,6 +21,7 @@ static void reset(){id=first_vote=decided_at=0;winner=-1;members=0;applied=tie=f
 static uint32_t rd(uint32_t a){return *(volatile uint32_t*)uintptr_t(a);}
 static void log_vote(const char *s){char t[220];snprintf(t,sizeof(t),"lockstep vote: %s",s);log_line(t);}
 static int position(int index){for(int i=0;i<count;i++)if(choices[i].index==index)return i;return -1;}
+static int position_of(const uint8_t *b){for(int i=0;i<count;i++)if(choices[i].button==b)return i;return -1;}
 static int button(void *ptr,int event);
 // the choices are on screen: the text has finished typing out (what _cyoa_btn_choice checks before drawing them)
 static bool shown(){return *(volatile int*)0x962848>=*(volatile int*)0x96284c&&!*(volatile int*)0xa11644&&!*(volatile int*)0x962a40;}
@@ -35,6 +36,70 @@ static void scan(){
         choices[count++]={index,b};
     }
 }
+// The mouse (this PC's own) in the shared run. The pointer differs per PC, so it never reaches the game: it goes into
+// our pad (bits 24-29: the game button under it, 1-63; bit 30: a left click on it) and every copy applies it at the
+// same frame like any other input. On a vote, hovering a choice moves this player's cursor there and a click votes
+// for it (sent only while the pointer moves or clicks, so a still mouse leaves the keys and controller in charge);
+// on any other game button (the game's own menus: shops, the car, the map...), a click presses it.
+constexpr int MouseShift=24;constexpr uint32_t MouseBits=63u<<MouseShift,MouseClick=1u<<30;
+struct Mouse {float x,y;bool in,down,click,moved;};
+static Mouse ptr{-1,-1};static uint64_t moved_at; // (the last real move: our pointer shows for a while after)
+// TEST ONLY: DRTC_TEST_MOUSE_VOTE=n points at choice n of each ballot and clicks it; DRTC_TEST_MOUSE_CLICK=frame:LABEL
+// clicks the game button with that label at that frame (through the pad, like a real click)
+static int test_mouse=-2;static uint32_t test_frames,test_click_at;static char test_click[64];
+static uint8_t *btn_at(int i){return (uint8_t*)0x6ca300+0x150*i;}
+static bool visible(uint8_t *b){return !b[0xbd]&&*(uint32_t*)(b+0xe4)&&*(float*)(b+0x20)>0&&*(float*)(b+0x24)>0;}
+static bool over(uint8_t *b,float x,float y){
+    return std::fabs(x-*(float*)(b+16)-*(float*)(b+24))<=*(float*)(b+0x20)*.5f&&std::fabs(y-*(float*)(b+20))<=*(float*)(b+0x24)*.5f;
+}
+// once a frame end (lsmenu::pad, first thing): where the pointer is in game pixels (the same units the buttons use)
+static void sample(){
+    static auto state=lockstep::sdl_fn<uint32_t(__cdecl*)(int*,int*)>("SDL_GetMouseState");
+    static auto focus=lockstep::sdl_fn<void*(__cdecl*)()>("SDL_GetMouseFocus");
+    if(test_mouse==-2){
+        auto s=getenv("DRTC_TEST_MOUSE_VOTE");test_mouse=s?atoi(s):-1;
+        if(auto c=getenv("DRTC_TEST_MOUSE_CLICK")){test_click_at=uint32_t(atoi(c));if(auto k=strchr(c,':'))snprintf(test_click,sizeof(test_click),"%s",k+1);if(test_mouse<0)test_mouse=-3;}
+    }
+    int x=0,y=0;uint32_t b=state?state(&x,&y):0;
+    Mouse m{float(x),float(y),focus&&focus()!=nullptr,false,false,false};m.down=m.in&&(b&1);
+    if(test_mouse>=0){ // TEST ONLY: hover choice n for 40 frames of an open ballot, then click it
+        m={-1,-1,false,false,false,false};
+        if(id&&count>1&&shown()){
+            uint8_t *c=choices[std::min(test_mouse,count-1)].button;
+            m.x=*(float*)(c+16)+2;m.y=*(float*)(c+20)-1;m.in=true;m.down=++test_frames%60>40;
+        }else test_frames=0;
+    }else if(test_mouse==-3){ // TEST ONLY: the labelled button, pressed for 6 frames from that frame
+        m={-1,-1,false,false,false,false};uint32_t f=lockstep::clock_state.frame;
+        if(test_click_at&&f>=test_click_at&&f<test_click_at+6)for(int i=0;i<*(int*)0x6ca2e0;i++){
+            auto c=btn_at(i);const char *l=*(char**)(c+0xc8);
+            if(visible(c)&&l&&!_stricmp(l,test_click)){m.x=*(float*)(c+16)+*(float*)(c+24);m.y=*(float*)(c+20);m.in=true;m.down=f>=test_click_at+2;break;}
+        }
+    }
+    m.click=m.down&&!ptr.down;m.moved=m.x!=ptr.x||m.y!=ptr.y;ptr=m;
+    if(m.in&&(m.moved||m.click))moved_at=GetTickCount64();
+}
+// the game button under the pointer (1-63; 0: none): a vote choice first, else the last drawn (on top)
+static int under_mouse(){
+    if(!ptr.in)return 0;
+    int n=std::min(*(int*)0x6ca2e0,63),top=0;
+    for(int i=0;i<n;i++){
+        auto b=btn_at(i);if(!visible(b)||!over(b,ptr.x,ptr.y))continue;
+        if(id&&position_of(b)>=0)return i+1;
+        top=i+1;
+    }
+    return top;
+}
+// at our frame end, into the pad we send
+static void mouse(lockstep::Pad &mine){
+    if(ptr.in&&ptr.click&&!id&&eventvote::modal()&&!shown()){mine.buttons|=1u<<0;return;} // (the text still typing: a click skips it, like A)
+    int at=under_mouse();if(!at)return;
+    if(id&&winner<0&&count&&shown()&&position_of(btn_at(at-1))>=0){ // a vote choice: hover moves our cursor, a click is A
+        if(ptr.moved||ptr.click)mine.buttons|=uint32_t(at)<<MouseShift;
+        if(ptr.click)mine.buttons|=1u<<0;
+    }else if(ptr.click)mine.buttons|=uint32_t(at)<<MouseShift|MouseClick;
+}
+// a game button's own code, not ours (our title and lobby controls act on this PC alone: never from someone's click)
+static bool game_button(uint8_t *b){uint32_t h=*(uint32_t*)(b+0xe4);return h>=0x401000&&h<0x4d0000&&h!=0x47b960;}
 static int dir(const lockstep::Pad &p){
     if(p.axes[1]<-16000||(p.buttons&(1u<<11)))return -1;
     if(p.axes[1]>16000||(p.buttons&(1u<<12)))return 1;
@@ -79,7 +144,24 @@ static void decide(uint32_t f){
     decided_at=f;log_vote(t);
 }
 // at the end of frame f-1, with everyone's pads for frame f: run the vote, and hide the pads from the menu while it's open
+// everyone's mouse clicks on game buttons (not vote choices: those go through the vote), pressed in player order
+static void clicks(uint32_t f,lockstep::Pad *in,int players){
+    for(int k=0;k<players;k++){
+        uint32_t m=in[k].buttons;in[k].buttons&=~(MouseBits|MouseClick);
+        if(!(m&MouseClick))continue;
+        int at=int((m&MouseBits)>>MouseShift);if(!at||at>*(int*)0x6ca2e0)continue;
+        auto b=btn_at(at-1);uint32_t h=*(uint32_t*)(b+0xe4);
+        if(!visible(b)||!game_button(b)||h==0x4329e0||h==uintptr_t(&button))continue;
+        const char *l=*(char**)(b+0xc8);char t[140];snprintf(t,sizeof(t),"lockstep mouse: frame %u: player %d clicks button %d '%.40s'",f,k+1,at-1,l?l:"");log_line(t);
+        ((int(__cdecl*)(void*,int))uintptr_t(h))(b,3);
+    }
+}
 static void step(uint32_t f,lockstep::Pad *in,int players){
+    { // (the vote reads the hover from the pads; anything else the mouse did is a click on a game button)
+        lockstep::Pad keep[4];for(int k=0;k<4;k++)keep[k]=in[k];
+        clicks(f,in,players);
+        for(int k=0;k<players;k++)if(!(keep[k].buttons&MouseClick))in[k].buttons|=keep[k].buttons&MouseBits;
+    }
     if(players<2||!eventvote::modal()){if(id)close();for(int k=0;k<4;k++)last[k]=in[k];return;}
     if(id&&applied){
         if(eventvote::num(0x17a0)){for(int k=0;k<4;k++){last[k]=in[k];in[k]={};}return;} // the game hasn't taken it yet
@@ -91,8 +173,9 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
     if(!id)open(f,players);
     for(int i=0;i<count;i++)*(void**)(choices[i].button+0xe4)=(void*)button;
     if(winner<0)for(int k=0;k<players;k++)if(members&(1u<<k)){
-        int d=dir(in[k]);
+        int d=dir(in[k]),m=in[k].buttons&MouseBits?position_of(btn_at(int((in[k].buttons&MouseBits)>>MouseShift)-1))+1:0;
         if(d&&d!=dir(last[k])&&picks[k]<0)cursor[k]=(cursor[k]+d+count)%count;
+        if(m&&m<=count&&picks[k]<0)cursor[k]=m-1; // (the mouse: before A, so a click votes for what it's on)
         if(pressed(in[k],last[k],1u<<0)){
             char t[120];
             if(count==1){winner=choices[0].index;decided_at=f;snprintf(t,sizeof(t),"frame %u: player %d goes on",f,k+1);log_vote(t);break;}
