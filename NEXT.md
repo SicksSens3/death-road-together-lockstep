@@ -1,6 +1,6 @@
 # Where we left off
 
-**2026-12-08 (not released; 0.6.3 must be packaged again): mouse in the run's menus, Steam's invite window, steadier maths.**
+**2026-12-08: v0.6.3 released** (zip sha256 1dbc35cd581cd9a5e0465468ce8bfde1e0495eb596ae5e881f6ce8d7d3bd0ef6): mouse in the run's menus, Steam's invite window, steadier maths, split checks. Next: a real two-PC run; if it splits, their split-report.txt.
 - Mouse (src/online/ls_vote.h, ls_menu.h): the pointer goes into our pad (bits 24-29 the game button under it, bit 30 a
   click), so every copy applies it at the same frame. Votes: hover moves your cursor, click votes. Other game buttons
   (handlers in prog.exe only, never our title/lobby controls): a click presses them (handler(b,3)). Pause menu: hover
