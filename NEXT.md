@@ -1,5 +1,18 @@
 # Where we left off
 
+**2026-12-08, after 0.6.5 (not released yet):** two fixes found by click-driven bench tests.
+- **Split from opening any menu at the title** (also in 0.6.4 and earlier): closing a script menu (the character
+  picker's BACK, RANDOM, REMOVE BOT...) runs pause-scene = `0.1 main-event-pause!`, which sets 0xa11640 to 6. The game
+  update (0x435808) skips and counts it down only in a run, so the copy that used a menu skipped its first 6 frames:
+  split from frame 2 (different main RNG, same run RNG). lsnet::begin now zeroes 0xa11640 with the other leftovers.
+  Bench: picker + BACK, the full bot/mode click sequence, 4 players with a guest's picker: all 0 splits.
+- **The mode page lost its one-tab layout on a mode click**: clicking a mode (its popup's OK) calls 0x459c50, which
+  jumps to the game's full layout 0x459900 (Leader/Buddy tabs back). That jump goes to refresh_setup_layout, which
+  uses ours while the page is open (mode_page_open, cleared at the title). Bench: locked mode -> "Maybe later" only;
+  Familiar -> OK -> page still one tab -> Start -> lobby shows FAMILIAR CHARACTERS, run in that mode, in sync.
+- Test clicks: DRTC_TEST_CLICK "ms:~text" (label contains), "ms:@handler:n" (the n-th button with that handler, e.g.
+  @458a60:1 = the mode page's second mode); a failed click logs the visible buttons.
+
 **2026-12-08: v0.6.5 released** (zip sha256 f6f5f236f68e0b9d5214fd2cb2183f31d61b1d56a16919aaabdcf0fef1bdbf22): the lobby
 redone (the owner's design). Next: a real two-PC run; then the inline x87 trig (about 50 fsin/fcos/fsincos/fpatan sites
 outside dmath, may differ Intel vs AMD).

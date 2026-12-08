@@ -971,6 +971,9 @@ static void test_resize(){
     }
 }
 static void enter_run();static bool at_title();
+static bool label_has(const char *l,const char *w){ // tests only: l contains w, any case
+    for(;*l;l++){size_t i=0;while(w[i]&&l[i]&&tolower((unsigned char)l[i])==tolower((unsigned char)w[i]))i++;if(!w[i])return true;}return false;
+}
 static void bench_eval(){
     if(static const char *hs=getenv("DRTC_TEST_HOST_START");hs&&*hs&&game_mode&&hosting&&lobby_id){ // tests only: START GAME after <ms>[,ms...]
         static uint64_t at;if(!at)at=GetTickCount64();
@@ -987,9 +990,15 @@ static void bench_eval(){
             char item[128];snprintf(item,sizeof(item),"%.*s",int(len<127?len:127),p);char *colon=strchr(item,':');
             if(k==clicked&&colon&&GetTickCount64()-at>=strtoull(item,nullptr,10)){
                 clicked++;bool hit=false;
+                if(colon[1]=='@'){ // (@handler:n: the n-th visible button with that handler, e.g. the mode page's mode buttons)
+                    unsigned want=0;int nth=0;sscanf(colon+2,"%x:%d",&want,&nth);
+                    for(int i=0,seen=0;i<*(int*)0x6ca2e0&&!hit;i++){auto b=(uint8_t*)0x6ca300+0x150*i;
+                        if(!b[0xbd]&&*(uint32_t*)(b+0xe4)==want&&seen++==nth){hit=true;((int(__cdecl*)(void*,int))uintptr_t(want))(b,3);}}
+                }
                 for(int i=0;i<*(int*)0x6ca2e0&&!hit;i++){auto b=(uint8_t*)0x6ca300+0x150*i;const char *l=*(char**)(b+0xc8);uint32_t h=*(uint32_t*)(b+0xe4);
-                    if(!b[0xbd]&&l&&h&&!_stricmp(l,colon+1)){hit=true;((int(__cdecl*)(void*,int))uintptr_t(h))(b,3);}}
-                char t[160];snprintf(t,sizeof(t),"test: click %s: %s",colon+1,hit?"done":"no such button");log_line(t);break;}
+                    if(!b[0xbd]&&l&&h&&(colon[1]=='~'?label_has(l,colon+2):!_stricmp(l,colon+1))){hit=true; /* (~text: a label containing it) */((int(__cdecl*)(void*,int))uintptr_t(h))(b,3);}}
+                char t[160];snprintf(t,sizeof(t),"test: click %s: %s",colon+1,hit?"done":"no such button");log_line(t);
+                if(!hit)for(int i=0;i<*(int*)0x6ca2e0;i++){auto b=(uint8_t*)0x6ca300+0x150*i;const char *l=*(char**)(b+0xc8);if(!b[0xbd]&&l&&*l){char u[120];snprintf(u,sizeof(u),"test:   button %d '%.60s' handler %x",i,l,*(uint32_t*)(b+0xe4));log_line(u);}}break;}
             p=bar?bar+1:p+len;
         }
     }

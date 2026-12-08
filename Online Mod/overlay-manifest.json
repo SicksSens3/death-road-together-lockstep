@@ -18,8 +18,8 @@
   },
   "files": {
     "steam-entry.exe": "482b4513b038a5bf082167ede2725086691d9f84a9787e48bf0789cec6ef2f6a",
-    "dr_online.dll": "8307126bbdd82517422a73cf7da9d6b000014e3c4fcb144a4d9bca6cd3083e5f",
-    "online-probe.exe": "59f396def0fe4d360f6ebf7c13949640cfd98228039de1a638f8566b80aa7655",
+    "dr_online.dll": "8b25ddd560ef255c8af0f1da630e187bea272f9805c2c5c5a6994f1cdc7ec723",
+    "online-probe.exe": "b847ce2ed5afa90cb1e855ff2f5059934d5eb216bc87843f3c77429972cd4b72",
     "r5-bridge.dll": "eafb010c6e294911669b1190b8461de7578a929a6dec6e7d7f9b6c677fd74bfe",
     "script-edits.json": "7b41c0d083fa814b411ae3188d79103b8d81ded5e435078166215fab9acd511b",
     "stock-runtime.json": "05e666b5e59d21175c5800181ba6ee4d9c64aeef3457898ae6d0fbc2bc4ae972",

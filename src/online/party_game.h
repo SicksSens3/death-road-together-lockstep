@@ -248,7 +248,20 @@ static void __cdecl mode_screen_layout(){
     auto start=FN(0x478c40,uint8_t*,int)(1);
     if(start&&FN(0x458cb0,uint8_t,void)()){start[0xbd]=1;*(const char**)(start+0xc8)=(const char*)0x4d5a3e;*(int*)(start+8)=0;} // (a locked mode: no Start)
 }
+// Clicking a mode rebuilds the screen (0x458748 etc. call 0x459c50, which jumps to the game's full layout 0x459900):
+// while our page is open that jump comes here instead, so the Leader and Buddy tabs never come back.
+static bool mode_page_open;
+static void __cdecl refresh_setup_layout(){if(mode_page_open)mode_screen_layout();else FN(0x459900,void,void)();}
+static void hook_setup_refresh(){
+    static bool done;if(done)return;done=true;
+    uint8_t *site=(uint8_t*)uintptr_t(0x459c50);int32_t rel;memcpy(&rel,site+1,4);
+    if(site[0]!=0xE9||0x459c50+5+rel!=0x459900){log_line("lobby: setup refresh not found; the mode page may show all tabs");return;}
+    DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return;
+    rel=int32_t(uint32_t(uintptr_t(&refresh_setup_layout))-(0x459c50+5));memcpy(site+1,&rel,4);
+    VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+}
 static void open_mode_screen(){
+    hook_setup_refresh();mode_page_open=true;
     FN(0x478190,void,int)(0xb);FN(0x478b10,void,void)();FN(0x48ae20,void,void*)((void*)mode_screen_layout);
 }
 static void enter_run(){
@@ -796,7 +809,7 @@ static void party_frame(){
         return;
     }
     restore_run_setup();
-    in_lobby_picker=false;
+    in_lobby_picker=false;mode_page_open=false;
     if(hosting&&setup_announced&&!party_active&&state()==0x4d147c){setup_announced=false;uint8_t back=0;broadcast(Type::Activity,&back,1);} // backed out
     if(party_active&&left_title&&(!lobby_id||hosting)){if(hosting)eval_local("dr-sample-unlocks");party_active=town_session=in_shared_run=left_title=false;reset_run_navigation();
         if(hosting){uint8_t end=0;broadcast(Type::Activity,&end,1);

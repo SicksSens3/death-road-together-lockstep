@@ -311,6 +311,9 @@ static void begin(){ // at the sync, every copy
     // timer (_game_update_state), the walk sound frame (_human_anim_walk), the last sound thing, and the particles
     // (some carry callbacks that touch the game)
     *(volatile uint32_t*)0x7cbd48=0;*(volatile uint32_t*)0x7d1cf8=0;*(volatile uint32_t*)0x7cba24=0;
+    // the main-event pause (0xa11640: frames the game update waits, counted down only in a run): closing a menu at the
+    // title (pause-scene, 6 frames) leaves it set, and that copy alone would skip its first frames
+    *(volatile uint32_t*)0xa11640=0;
     ((void(__cdecl*)())uintptr_t(0x41ef40))();
     active=true;delay=start_delay>=1&&start_delay<=MaxDelay?start_delay:Delay;sent_to=delay+1;applied=0;
     for(uint32_t f=1;f<=delay+1;f++)for(int k=0;k<players;k++)store(f,k,lockstep::Pad{});
