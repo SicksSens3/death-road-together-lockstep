@@ -366,6 +366,8 @@ static void party_number(void *vm){
     }
     if(op==51){FN(0x424b00,void,void*,int)(vm,arg>=0&&arg<16?guest_rule(9+arg):0);return;}
     // friend codes (invite_code.h): 62 copies ours (arg 1: a new code first), 63 joins with the one on the clipboard
+    // EXTRA > CHECK GAME FILES: runs the check here (a second or so) and answers how many files are wrong
+    if(op==98){filecheck::state=1;filecheck::run(nullptr);FN(0x424b00,void,void*,int)(vm,int(filecheck::findings.size()));return;}
     if(op==62){FN(0x424b00,void,void*,int)(vm,invite_code::copy(arg==1));return;}
     if(op==63){FN(0x424b00,void,void*,int)(vm,invite_code::join());return;}
     if(op>=35){FN(0x424b00,void,void*,int)(vm,progress_action(op,arg));return;}
@@ -434,6 +436,9 @@ static void party_label(void *vm){
         static const char *labels[]={"P1","P2","P3","P4"};
         FN(0x424b80,void,void*,const char*)(vm,op==0&&i>=0&&i<4?labels[i]:"");return;
     }
+    // CHECK GAME FILES (filecheck.h): 20 = finding i ("" past the end), 21 = the summary; long paths, not cut to 40
+    if(op==20||op==21){const char *t=op==21?filecheck::summary:i>=0&&size_t(i)<filecheck::findings.size()?filecheck::findings[i].c_str():"";
+        FN(0x424b80,void,void*,const char*)(vm,filecheck::done()?t:"");return;}
     if(op==0&&i>=0&&i<4)s=occupied(i)?persona(seats[i].id):"Empty seat";
     if(op==1&&i>=0&&i<4)s=seats[i].character.name[0]?seats[i].character.name:"?";
     if(op==2&&i>=0&&i<96&&engine_valid(describe(custom(i+2))))s=(char*)custom(i+2)+28;

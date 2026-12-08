@@ -24,6 +24,7 @@ defer dr-upgrade-warning
 : dr-extra-open-tileset "dr-open-tileset-builder" find if execute then ;
 : dr-cheat-feature-installed? "dr-feature-cheats" find if execute else 1 then ;
 : dr-extra-cheats 1 to dr-menu-active dr-menu ;
+defer dr-check-files
 : dr-extra
  dr-panel "EXTRA" cyoa-title!
  "Community links and game credits." text!
@@ -38,6 +39,7 @@ defer dr-upgrade-warning
    else choice( "MAP / TILESET BUILDER" )choice: dr-extra-open-map then
   then
  then
+ choice( "CHECK GAME FILES" )choice: dr-check-files
  choice( "JOIN DISCORD" )choice: dr-extra-discord
  choice( "INFO / CREDITS" )choice: dr-extra-info
  choice( "BACK" )choice: dr-close back-esc ;

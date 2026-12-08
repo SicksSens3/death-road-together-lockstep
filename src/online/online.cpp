@@ -945,6 +945,19 @@ static void bench_eval(){
         static uint64_t at;if(!at)at=GetTickCount64();
         if(GetTickCount64()-at>=strtoull(hs,nullptr,10)&&at_title()){hs=strchr(hs,',');hs=hs?hs+1:"";log_line("test: host START GAME");enter_run();}
     }
+    if(static const char *cs=getenv("DRTC_TEST_CLICK");cs&&*cs&&game_mode){ // tests only: "ms:LABEL|ms:LABEL" clicks the button with that label
+        static uint64_t at;static int clicked;if(!at)at=GetTickCount64();
+        int k=0;for(const char *p=cs;*p;k++){
+            const char *bar=strchr(p,'|');size_t len=bar?size_t(bar-p):strlen(p);
+            char item[128];snprintf(item,sizeof(item),"%.*s",int(len<127?len:127),p);char *colon=strchr(item,':');
+            if(k==clicked&&colon&&GetTickCount64()-at>=strtoull(item,nullptr,10)){
+                clicked++;bool hit=false;
+                for(int i=0;i<*(int*)0x6ca2e0&&!hit;i++){auto b=(uint8_t*)0x6ca300+0x150*i;const char *l=*(char**)(b+0xc8);uint32_t h=*(uint32_t*)(b+0xe4);
+                    if(!b[0xbd]&&l&&h&&!_stricmp(l,colon+1)){hit=true;((int(__cdecl*)(void*,int))uintptr_t(h))(b,3);}}
+                char t[160];snprintf(t,sizeof(t),"test: click %s: %s",colon+1,hit?"done":"no such button");log_line(t);break;}
+            p=bar?bar+1:p+len;
+        }
+    }
     static const char *spec=getenv("DRTC_TEST_EVAL");static uint64_t start;static int done;
     if(!spec||!game_mode)return;
     if(!start)start=GetTickCount64();
@@ -1153,6 +1166,7 @@ float dr_mouse_edge(float,float);
 static void eval_local(const char *word);
 #include "update.h" // Death Road Together: in-game updates from GitHub releases
 static void update_tick(){update::tick();}
+#include "filecheck.h" // CHECK GAME FILES
 #include "party_game.h"
 #include "mission_game.h"
 #include "vote_game.h"
@@ -1245,7 +1259,10 @@ static void version_label(){
 // A failed join (invite or friend code) stays on the title for 10 s, in big letters, with what to do about it:
 // a short message at the top of the screen was easy to miss ("nothing happens when I join").
 static char join_notice[160];static uint64_t join_notice_until;
-static void set_join_notice(const char *message){snprintf(join_notice,sizeof(join_notice),"%s",message);join_notice_until=GetTickCount64()+10000;}
+static void set_join_notice(const char *message){
+    snprintf(join_notice,sizeof(join_notice),"%s",message);join_notice_until=GetTickCount64()+10000;
+    if(strstr(message,"game files")){filecheck::again();join_notice_until+=20000;} // (time to read what the check finds)
+}
 static void join_notice_label(){
     if(!join_notice[0]||GetTickCount64()>=join_notice_until)return;
     const float native=*(float*)0x4d14ac,w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)();
@@ -1256,6 +1273,17 @@ static void join_notice_label(){
     const char *hint=strstr(join_notice,"game files")?"Fix: both of you, Steam > Verify integrity of game files, then run the installer again.":
                      strstr(join_notice,"version")?"Fix: both of you, update to the newest Death Road Together (NEW UPDATE button).":nullptr;
     if(hint){mission::set_position(w*.5f,h*.345f+16.f*native,native);FN(0x409d20,void,float,float,float,float)(.9f,.9f,.9f,1.f);FN(0x474b80,void,const char*,int)(hint,1);}
+    if(strstr(join_notice,"game files")){ // what CHECK GAME FILES finds on this PC
+        auto line=[&](int k,const char *t,float r,float g,float b){mission::set_position(w*.5f,h*.345f+(30.f+11.f*k)*native,native);FN(0x409d20,void,float,float,float,float)(r,g,b,1.f);FN(0x474b80,void,const char*,int)(t,1);};
+        if(!filecheck::done())line(0,"Checking your game files...",.7f,.7f,.7f);
+        else if(filecheck::findings.empty())line(0,filecheck::verified?"Your game files are correct: the host's need fixing.":filecheck::summary,.55f,.9f,1.f);
+        else{
+            size_t n=filecheck::findings.size();
+            for(size_t k=0;k<n&&k<3;k++)line(int(k),filecheck::findings[k].c_str(),1.f,.85f,.3f);
+            char more[96];snprintf(more,sizeof(more),n>3?"...and %u more. Full list: game-files-check.txt in the Online Mod folder.":"Full list: game-files-check.txt in the Online Mod folder.",unsigned(n-3));
+            line(int(n<3?n:3),more,.7f,.7f,.7f);
+        }
+    }
     memcpy((void*)0x4d10c0,keep,sizeof(keep));
 }
 #include "recovery.h"

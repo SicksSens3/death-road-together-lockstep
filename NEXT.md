@@ -1,5 +1,12 @@
 # Where we left off
 
+**2026-12-07 (not released): CHECK GAME FILES.** EXTRA > CHECK GAME FILES (and a failed "game files differ" join) hashes
+the game folder like the launcher's fingerprint and names extra / missing / changed files against
+`Online Mod/expected-files.txt` (src/online/filecheck.h, tools/expected_files.py; release step in AGENTS.md).
+Tested on the bench with planted differences. Bench-only `DRTC_TEST_CLICK="ms:LABEL|..."` clicks a button by its label.
+Fixed before it shipped: the GAME FILES script in online.df used a party.df word, which stopped all later scripts loading.
+build.py doesn't catch script load errors: after a .df change, check the copy's `dr2c_log_*.txt` for ERROR.
+
 **2026-12-07: v0.6.1** (zip sha256 be28f4a385e22a00b7293308368dcec94607bc6fd3b863832155dfa792eb1313): friend codes back, a failed join says why
 on screen. Update path 0.6.0 -> 0.6.1 tested. The game-files fingerprint changed: everyone needs 0.6.1.
 

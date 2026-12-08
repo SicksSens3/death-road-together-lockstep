@@ -175,6 +175,10 @@ Either maintainer can release. Say so first so two releases don't collide.
    them, and the title screen shows it).
 2. Install the zip into a test game copy: `install.ps1 -Zip target/online/Online-Mod.zip -GameDir <copy> -NoPause`,
    and test the update path too (see "How updating works" below).
+   Then, from that **clean** copy, `python tools/expected_files.py <copy> <x.y.z>` (writes
+   `Online Mod/expected-files.txt`, the list EXTRA > CHECK GAME FILES compares against) and run `tools/package.py`
+   again so the zip has it. `package.py` prints NOT READY TO RELEASE until the list matches this build. The list
+   is a release file, not in Git.
 3. `gh release create v<x.y.z> target/online/Online-Mod.zip install.ps1 Install-Death-Road-Together.cmd`
    with notes written for players (what changed for them; "everyone needs x.y.z" if the protocol changed).
 4. Check the release lists a sha256 digest for `Online-Mod.zip` (the in-game updater needs it), and that

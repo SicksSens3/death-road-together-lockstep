@@ -15,7 +15,7 @@ out = sys.argv[2] if len(sys.argv) > 2 else os.path.join(repo, 'target', 'online
 src = os.path.join(repo, 'Online Mod')
 stage = os.path.join(repo, 'target', 'online', 'stage')
 shutil.rmtree(stage, ignore_errors=True)
-shutil.copytree(src, os.path.join(stage, 'Online Mod'), ignore=shutil.ignore_patterns('GameCache*', 'Profile', 'install-backups', '*.log'))
+shutil.copytree(src, os.path.join(stage, 'Online Mod'), ignore=shutil.ignore_patterns('GameCache*', 'Profile', 'install-backups', '*.log', 'game-files-check.txt'))
 mod = os.path.join(stage, 'Online Mod')
 # the DR2C-Online license and its required credit line ship with every release
 shutil.copy(os.path.join(repo, 'LICENSE-DR2C-Online.md'), mod)
@@ -35,3 +35,17 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
             path = os.path.join(folder, f)
             z.write(path, os.path.relpath(path, stage))
 print(version, hashlib.sha256(open(out, 'rb').read()).hexdigest(), out)
+# CHECK GAME FILES needs Online Mod/expected-files.txt made from a clean install of THIS zip (tools/expected_files.py)
+expected = {}
+try:
+    for line in open(os.path.join(src, 'expected-files.txt'), encoding='utf-8'):
+        if '=' in line:
+            k, v = line.rstrip().rsplit('=', 1)
+            expected[k] = v
+except OSError:
+    pass
+dll = hashlib.sha256(open(os.path.join(src, 'overlay', 'dr_online.dll'), 'rb').read()).hexdigest()
+if expected.get('#version') != version or expected.get('dr_online.dll') != dll:
+    print('NOT READY TO RELEASE: Online Mod/expected-files.txt is missing or not from this build. Install this zip into a'
+          ' clean game copy, run tools/expected_files.py <copy> ' + version + ', then run package.py again.')
+

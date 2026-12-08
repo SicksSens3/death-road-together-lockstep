@@ -530,3 +530,12 @@ wyk-highscore 97 dr-party-action drop
 <- key 32 = if <- delta ' wins-infectionmodeEX +! <- delta ' wins-streak +! <- delta ' wins-infectionmodeEX-streak +! 0 wins-normal-streak 0 > if 1+ then wins-long-streak 0 > if 1+ then wins-special-streak 0 > if 1+ then wins-family-streak 0 > if 1+ then wins-specialEX-streak 0 > if 1+ then wins-familyEX-streak 0 > if 1+ then wins-kepa-streak 0 > if 1+ then wins-short-streak 0 > if 1+ then wins-marathon-streak 0 > if 1+ then wins-deadlier-streak 0 > if 1+ then wins-endless-streak 0 > if 1+ then wins-opp-streak 0 > if 1+ then wins-quickdeath-streak 0 > if 1+ then wins-4jerks-streak 0 > if 1+ then wins-4jerksEX-streak 0 > if 1+ then wins-weathermode-streak 0 > if 1+ then wins-sceptermode-streak 0 > if 1+ then wins-rpgmode-streak 0 > if 1+ then wins-infectionmode-streak 0 > if 1+ then best-gamemode-streak max to best-gamemode-streak cheevcheck-mode save exit then
 <- key 33 = if <- delta ' wyk-highscore +!  save exit then
 } ;
+: dr-files-show
+ dr-panel "GAME FILES" cyoa-title!
+ 0 21 dr-party-label text!
+ 6 for 6 i - 20 dr-party-label dup $len if +crtext else drop then next
+ 0 20 dr-party-label $len if "Full list: game-files-check.txt in the Online Mod folder." +crtext then
+ choice( "CHECK AGAIN" )choice: dr-check-files
+ choice( "BACK" )choice back-esc ;
+: dr-check-files-native 0 98 dr-party-action drop dr-files-show ;
+' dr-check-files-native to dr-check-files
