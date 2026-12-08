@@ -277,7 +277,7 @@ extern "C" void dr_on_steam_invite(void *v){
     queue_invite(e.m_steamIDLobby,e.m_steamIDFriend.ConvertToUint64());
 }
 static void show_invite_status(const char *message){
-    set_status(message);invite_notice=game_mode;
+    set_status(message);invite_notice=game_mode;set_join_notice(message);
 }
 static void pump_invite(){
     if(invite_notice&&at_title()){invite_notice=false;eval_local("dr-online-status topmsg");}
@@ -551,7 +551,7 @@ static int card(void *button,int event){
         else if(!occupied(i)&&(!lobby_id||hosting))command=3;
         return 1;
     }
-    if(event==7&&tag==0&&at_title()){version_label();if(lobby_id&&!hosting&&host_setting_up&&!party_active)setup_waiting_label();}
+    if(event==7&&tag==0&&at_title()){version_label();join_notice_label();if(lobby_id&&!hosting&&host_setting_up&&!party_active)setup_waiting_label();}
     if(event==7&&tag<4){
         const auto &c=seats[i].character;
         if(occupied(i)&&c.name[0]&&engine_valid(c))draw_character_card(b,c,i);

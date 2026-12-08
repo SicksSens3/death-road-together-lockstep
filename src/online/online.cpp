@@ -118,6 +118,8 @@ static uint64_t approved_host, accepted_lobby, owner_from_invite;
 static void pump_invite();
 static bool invite_notice;
 static void show_invite_status(const char *);
+static void set_join_notice(const char *message);
+static void join_notice_label();
 static bool preview_busy();
 static int selected_seat;
 static unsigned run_ending,shown_ending;
@@ -732,7 +734,7 @@ static void poll_lobby(){
         lobby_id=r.m_ulSteamIDLobby;hosting=false;host_id=p_SteamAPI_ISteamMatchmaking_GetLobbyOwner(matchmaking,lobby_id);
         if(game_mode&&!preview_matches(lobby_id)){leave();show_invite_status("The host upgrades changed. Join again to review them.");return;}
         if(!lobby_pack_matches()){
-            leave();set_status("Mod pack ID differs. Install the same mods and online version. No files will be downloaded.");return;
+            leave();show_invite_status("Can't join: your game files differ from the host's.");return;
         }
         if(owner_from_invite==lobby_id&&!approved_host&&friend_and_allowed(host_id))approved_host=host_id;
         if(invite_code::joining[0]&&!approved_host)approved_host=host_id; // (joined with a friend code)
@@ -1238,6 +1240,22 @@ static void version_label(){
     mission::set_position(width*.5f+3.f*native,5.f*native,scale);
     FN(0x409d20,void,float,float,float,float)(.8f,.8f,.8f,.7f);
     FN(0x474b80,void,const char*,int)(text,0);
+    memcpy((void*)0x4d10c0,keep,sizeof(keep));
+}
+// A failed join (invite or friend code) stays on the title for 10 s, in big letters, with what to do about it:
+// a short message at the top of the screen was easy to miss ("nothing happens when I join").
+static char join_notice[160];static uint64_t join_notice_until;
+static void set_join_notice(const char *message){snprintf(join_notice,sizeof(join_notice),"%s",message);join_notice_until=GetTickCount64()+10000;}
+static void join_notice_label(){
+    if(!join_notice[0]||GetTickCount64()>=join_notice_until)return;
+    const float native=*(float*)0x4d14ac,w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)();
+    uint8_t keep[96];memcpy(keep,(void*)0x4d10c0,sizeof(keep));
+    mission::set_position(w*.5f,h*.345f,native*1.3f);
+    FN(0x409d20,void,float,float,float,float)(1.f,.35f,.25f,1.f);
+    FN(0x474b80,void,const char*,int)(join_notice,1);
+    const char *hint=strstr(join_notice,"game files")?"Fix: both of you, Steam > Verify integrity of game files, then run the installer again.":
+                     strstr(join_notice,"version")?"Fix: both of you, update to the newest Death Road Together (NEW UPDATE button).":nullptr;
+    if(hint){mission::set_position(w*.5f,h*.345f+16.f*native,native);FN(0x409d20,void,float,float,float,float)(.9f,.9f,.9f,1.f);FN(0x474b80,void,const char*,int)(hint,1);}
     memcpy((void*)0x4d10c0,keep,sizeof(keep));
 }
 #include "recovery.h"

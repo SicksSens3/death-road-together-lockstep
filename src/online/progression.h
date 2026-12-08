@@ -75,9 +75,8 @@ static void preview_tick(){
     auto data=[&](const char *key){return p_SteamAPI_ISteamMatchmaking_GetLobbyData(matchmaking,target,key);};
     auto version=data("drtc-online-protocol");auto pack=data("drtc-online-pack");
     if(!version||!*version||!pack||!*pack)return;
-    if(strcmp(version,drnet::VersionText)||strcmp(pack,dr_content_fingerprint_hex)){
-        clear_preview();show_invite_status("Different online version or installed mod pack.");return;
-    }
+    if(strcmp(version,drnet::VersionText)){clear_preview();show_invite_status("Can't join: the host has a different Death Road Together version.");return;}
+    if(strcmp(pack,dr_content_fingerprint_hex)){clear_preview();show_invite_status("Can't join: your game files differ from the host's.");return;}
     Shop remote{};if(decode_shop(data(metadata),remote))compare(remote);
 }
 static bool preview_matches(uint64_t id){
