@@ -58,7 +58,7 @@ You don't need to download anything again. When a new version is out, a pulsing 
 
 ## Known problems
 
-- **Different unlocks can break the run.** If the host and a friend have unlocked different upgrades, perks or traits, the run can go out of sync. A fix is coming (the run will use the host's unlocks; your own custom characters will still work). For now, play with friends who have similar saves.
+- **Out of sync.** Every PC runs the whole game, and the games are checked against each other every frame. If they ever differ (zombies in different places on two screens), the top of the screen says *Out of sync... correcting*, and a moment later the host's version is copied to everyone (*Back in sync*). A report of what differed is saved to `split-report.txt` in the `Online Mod` folder: send it to us, it shows what caused it.
 - **If a join fails**, the title screen says why for 10 seconds. "Your game files differ from the host's" means something in one game folder is changed or extra (often a leftover from another mod): both players run Steam's *Verify integrity of game files*, remove any extra files, and run the installer again.
 - **CHECK GAME FILES** (in EXTRA) lists what in your game folder differs from a clean install of this version: extra, missing or changed files. It runs by itself when a join fails because of game files. The full list goes to `Online Mod/game-files-check.txt`; nothing is uploaded.
 - A friend whose shop upgrades differ from the host's gets an upgrade warning when joining. Accept it to join.

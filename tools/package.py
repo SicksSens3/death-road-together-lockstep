@@ -28,6 +28,12 @@ for name in manifest['files']:  # every overlay file's hash (scripts change too)
     if os.path.exists(path):
         manifest['files'][name] = hashlib.sha256(open(path, 'rb').read()).hexdigest()
 open(manifest_path, 'w', encoding='utf-8').write(json.dumps(manifest, indent=2) + '\n')
+# the repo's copy shows the same version (the bench and test copies read it)
+repo_manifest_path = os.path.join(src, 'overlay-manifest.json')
+repo_manifest = json.load(open(repo_manifest_path, encoding='utf-8'))
+if repo_manifest.get('version') != version:
+    repo_manifest['version'] = version
+    open(repo_manifest_path, 'w', encoding='utf-8', newline='').write(json.dumps(repo_manifest, indent=2) + '\n')
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
     for folder, _, files in os.walk(mod):

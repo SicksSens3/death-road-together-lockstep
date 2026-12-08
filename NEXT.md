@@ -1,5 +1,16 @@
 # Where we left off
 
+**2026-12-08 (0.6.3 packaged, not released): splits are checked every frame, reported and corrected** (src/online/ls_sync.h).
+A real two-PC test (0.6.2) split after a while (zombies in different places); two copies on one PC never split (same
+saves, different saves, different window sizes, bad network: all in sync), so the cause is something that differs
+between PCs. Suspects: x87 trig (the game has ~50 inline fsin/fcos/fsincos/fpatan, which can differ by CPU), the x87
+control word (now pinned in lockstep), msvcrt's sin/atan2/pow. split-report.txt (both CPUs, x87 words, the differing
+values) should tell which. Correction: the host marks a frame ahead in its pad stream (bit 31), sends its things + RNG
+words at that frame, guests copy every differing non-address dword. Things that exist on one side only can't be fixed
+yet. Also: 0.6.2's expected-files.txt was built from a game whose UVULA.df was not Steam's (a leftover from an older
+mod); 0.6.3's list is from a Steam-verified install. Next: the first real split report; mouse in shared menus
+(the user asked).
+
 **2026-12-07 (not released): CHECK GAME FILES.** EXTRA > CHECK GAME FILES (and a failed "game files differ" join) hashes
 the game folder like the launcher's fingerprint and names extra / missing / changed files against
 `Online Mod/expected-files.txt` (src/online/filecheck.h, tools/expected_files.py; release step in AGENTS.md).
