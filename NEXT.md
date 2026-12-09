@@ -1,5 +1,19 @@
 # Where we left off
 
+**2026-12-08 (late, NOT released): after v0.6.8**, uncommitted-then-pushed work on the branch:
+- ls_safe.h wraps the one _game_thing_cyoa call (0x4646c8 in _handle_use_commands): a player who isn't the leader
+  pressing USE on the car (mission.vehicle@) runs it with the leader seat swapped to them, so they get in (car-safe)
+  instead of nothing happening. Logs "player N used the car". NOT yet seen working in a run.
+- eval_kept(): scripts run by ls_safe put the game's selected room back (logs if a script changed it).
+- Test switches: DRTC_LS_NO_SAFE, DRTC_LS_TEST_NO_EXIT, DRTC_LS_TEST_SAFE seat suffix n (uses no exits),
+  "vN:seat" (N walking frames with the car on the map), 9 / -9 seats. Spawning a test car in location 0 via
+  `mission{ 1 spawncar }` gives no mission.vehicle (dropped).
+- To check next: (1) run `v60:9u,v400:-9` long enough that bots reach a location with the car (2 tries didn't);
+  (2) a run with 420 s asked for logged nothing after frame 3600 on both PCs (hash "things 0", right after a
+  vote): maybe a freeze, maybe the bench ending early. A 200 s rerun reached frame 5280 / location 3 fine, 0 splits.
+  Rerun with -Shots to tell; (3) the rare self-healing split (zombie at ~152,72, ~frame 1439, a player safe at
+  the location 0 door, about 2 runs in 20) is still unexplained.
+
 **2026-12-08: v0.6.8 released** (zip sha256 2070fad7bf49b0c8ee84c4fdd72bf2f7c614644968ca9f3eea547fdf5cb2a9f5): **exits are safe zones** (the owner's design; src/online/ls_safe.h).
 - A player who walks off an open map edge (mission-events.df edge-leave-check, run as them, stick pushing out), onto
   a door out of a no-outside location (tile 0xfa==0, 0x9dfbec; from mission_game.h's follow_link hook) or into the
