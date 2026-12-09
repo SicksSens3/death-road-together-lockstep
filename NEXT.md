@@ -1,6 +1,6 @@
 # Where we left off
 
-**2026-12-08 (after v0.6.7, not released yet): exits are safe zones** (the owner's design; src/online/ls_safe.h).
+**2026-12-08: v0.6.8 released** (zip sha256 2070fad7bf49b0c8ee84c4fdd72bf2f7c614644968ca9f3eea547fdf5cb2a9f5): **exits are safe zones** (the owner's design; src/online/ls_safe.h).
 - A player who walks off an open map edge (mission-events.df edge-leave-check, run as them, stick pushing out), onto
   a door out of a no-outside location (tile 0xfa==0, 0x9dfbec; from mission_game.h's follow_link hook) or into the
   car is SAFE: hidden and pinned where they left (THING bytes nocollide/nopick/unseen/invisible/noshadow/no_hit/
