@@ -1,6 +1,6 @@
 # Where we left off
 
-**2026-12-08 (late, NOT released): after v0.6.8**, uncommitted-then-pushed work on the branch:
+**2026-12-08: v0.6.9 released** (zip sha256 798a825b69f8cd0fe7f040f96cb07e0744ec70d6543875cb04de9a9a9cd55a98; released on the owner's go with the checks below still open):
 - ls_safe.h wraps the one _game_thing_cyoa call (0x4646c8 in _handle_use_commands): a player who isn't the leader
   pressing USE on the car (mission.vehicle@) runs it with the leader seat swapped to them, so they get in (car-safe)
   instead of nothing happening. Logs "player N used the car". NOT yet seen working in a run.
