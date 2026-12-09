@@ -10,6 +10,8 @@ static void (*ls_overlay)(); // ls_menu.h: drawn at the end of the game's own re
 static void ls_vote_reset();static void ls_menu_reset(); // ls_vote.h, ls_menu.h: a new run starts clean
 static void ls_sync_take(uint32_t f);static void ls_sync_split(int k,uint32_t f); // ls_sync.h: split reports
 static void ls_sync_receive(int from,const uint8_t *b,size_t n);static void ls_sync_reset();
+static void ls_safe_pads(uint32_t f,lockstep::Pad *in);static void ls_safe_step(uint32_t f);static int ls_safe_kind(int k); // ls_safe.h: exits are safe zones
+static void ls_safe_reset();static void ls_safe_install();static int ls_safe_left();static bool ls_safe_link(uint8_t *t,void *tile);static bool ls_safe_player(uint8_t *t);
 static void ls_sync_fix_point(uint32_t f,bool marked);static void ls_sync_mark(lockstep::Pad &pad,uint32_t g);
 namespace lsnet {
 // Input delay (frames): each player's pads go into the frame `delay` ahead of the one they are pressed in. Each copy
@@ -306,6 +308,7 @@ static void frame_end(uint32_t f){
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d is gone; their survivor rejoins the team (%s)",f+1,k+1,a?"ok":"kept");log_line(t);
     }
     ls_vote_step(f+1,in,players); // shared choice screens: everyone votes (the menu gets neutral pads meanwhile)
+    ls_safe_pads(f+1,in); // (a safe player's pad: USE takes them back in; the game gets a still pad)
     for(int k=0;k<4;k++)lockstep::set_pad(k,in[k],lockstep::virtual_ms());
     // the run ends when the game-over screen closes: from there each player is back in their own title menus (save
     // slots, profiles), which aren't shared, so the session stops here, on the same frame on every copy
@@ -331,7 +334,7 @@ static void begin(){ // at the sync, every copy
     for(int k=1;k<players&&k<4;k++)if(!(human_mask&(1u<<k)))left_at[k]=1; // (no player in that seat: gone from the start)
     matched=mismatched=0;waited_ms=0;hitches=0;
     memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
-    ls_vote_reset();ls_menu_reset();ls_sync_reset();
+    ls_vote_reset();ls_menu_reset();ls_sync_reset();ls_safe_reset();
     // game statics a fresh boot has at 0 but a run leaves behind (each copy ends a run differently): the zombie wave
     // timer (_game_update_state), the walk sound frame (_human_anim_walk), the last sound thing, and the particles
     // (some carry callbacks that touch the game)
@@ -398,7 +401,7 @@ static void seats_frame(uint32_t f){
     }
 }
 static void frame_hook(uint32_t f){
-    frame_end(f);if(!over)seats_frame(f);
+    frame_end(f);if(!over){seats_frame(f);ls_safe_step(f);}
     static const char *ts=getenv("DRTC_LS_TEST_SCRIPT"); // TEST ONLY: "frame[,frame...]:script" ("!NAME": that main event), run on every copy at that frame end
     bool at=false;if(ts&&strchr(ts,':'))for(const char *q=ts;q&&q<strchr(ts,':');q=strchr(q,','),q=q?q+1:nullptr)if(uint32_t(atoi(q))==f)at=true;
     if(at){char t[160];snprintf(t,sizeof(t),"test: frame %u: script",f);log_line(t);const char *s=strchr(ts,':')+1;
@@ -652,7 +655,7 @@ static void ls_net_tick(){
 static bool ls_net_loading(){return lsnet::loading;}
 static void ls_net_frame_hook(uint32_t f){lsnet::frame_hook(f);ls_net_mode=true;ls_experiment_frame(f);} // (+ the test logs and tools)
 static void ls_rings_install(); // ls_menu.h
-static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install();}
+static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install();ls_safe_install();}
 // Each player's own camera, and their own survivor drawn ahead (drawing only). The game's camera (_camera 0xa10340)
 // is part of the simulation (which zombies are on screen, spawns, room links), so it stays the shared one; while the
 // room is drawn it is swapped for this player's own camera on their survivor, and put back right after. Every human
@@ -694,7 +697,7 @@ static void stick(const lockstep::Pad &p,float out[2]){
 static uint8_t *mine(){
     if(!lsnet::active||lsnet::over||lsnet::me<0||lsnet::me>3)return nullptr;
     auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*lsnet::me);
-    return t&&t[4]==*(uint8_t*)0x9d6294?t:nullptr;
+    return t&&t[4]==*(uint8_t*)0x9d6294&&!ls_safe_kind(lsnet::me)?t:nullptr; // (safe: the shared camera, on whoever leads)
 }
 static void fit(float s,float v0,float v1){ // one sample: v1 - v0 = a*s - b*v0
     float d=v1-v0;

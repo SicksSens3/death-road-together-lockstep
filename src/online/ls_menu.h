@@ -86,6 +86,7 @@ static int ls_menu_pad(lockstep::Pad &mine,uint32_t f){return lsmenu::pad(mine,f
 // keeps from it (they differ per PC), so ours is drawn here, on this screen only, for 3 s after the mouse moves.
 // SPECTATING (drawing only, this PC): shown at the top while this player has no survivor and someone else still has
 // one (theirs died and no free teammate was left to take over). Only on the walking screen: votes and menus are left clear.
+// Safe at an exit (ls_safe.h): SAFE (or IN THE CAR) with how to go back in; everyone sees the leaving countdown.
 namespace lsspectate {
 static bool spectating(){
     using namespace lsnet;
@@ -100,10 +101,16 @@ static void draw(){
     if(!spectating())since=UINT32_MAX;else if(since==UINT32_MAX||since>f)since=f;
     bool now=since!=UINT32_MAX&&f-since>=30;
     if(now!=was){was=now;char t[80];snprintf(t,sizeof(t),"lockstep: frame %u: %s",lockstep::clock_state.frame,now?"spectating":"not spectating");log_line(t);}
-    if(!now)return;
+    const int kind=lsnet::active&&!lsnet::over&&lsnet::me>=0&&state()==0x4d1400?ls_safe_kind(lsnet::me):0,left=state()==0x4d1400?ls_safe_left():-1;
+    if(!now&&!kind&&left<0)return;
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),u=*(float*)0x4d14ac;
-    lsmenu::text("SPECTATING",w*.5f,16*u,u,1,1,1,.9f);
+    if(now)lsmenu::text("SPECTATING",w*.5f,16*u,u,1,1,1,.9f);
+    else if(kind){
+        lsmenu::text(kind==3?"IN THE CAR - SPECTATING":"SAFE - SPECTATING",w*.5f,16*u,u,.55f,1,.55f,.95f);
+        lsmenu::text(kind==3?"PRESS USE TO GET OUT":"PRESS USE TO GO BACK IN",w*.5f,30*u,u*.7f,1,1,1,.8f);
+    }
+    if(left>=0){char s[48];snprintf(s,sizeof(s),"EVERYONE'S OUT - LEAVING IN %d",(left+59)/60);lsmenu::text(s,w*.5f,(kind||now?44:16)*u,u,1,.85f,.3f,.95f);}
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
 }
 }
@@ -147,7 +154,7 @@ static void draw(){
     for(int k=0;k<lsnet::players&&k<4;k++){
         have_spot[k]=false;
         if(lsnet::left_at[k])continue;
-        auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*k);if(!t||t[4]!=room)continue;
+        auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*k);if(!t||t[4]!=room||ls_safe_kind(k))continue; // (safe: hidden, no ring)
         float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);
         // where the feet are on screen (the turtle's first two fields are window pixels, from the top left)
         memcpy((void*)0x4d10c0,base,sizeof(base));

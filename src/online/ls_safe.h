@@ -1,0 +1,202 @@
+// Exits are safe zones (lockstep; the owner's design). A player who walks off an open map edge, onto a door out of a
+// location with no outside, or into the car is safe: their survivor is hidden where they left (can't be seen, hit or
+// pushed), they watch the others, and USE takes them back in. The game only leaves once every living player is safe:
+// a 3-second countdown, cancelled if anyone steps back in, then the game's own "yes, leave" (no vote). If the leader
+// goes safe, the lead passes to a player still searching, so the group keeps going through doors with them.
+// The game's own exit checks only look at the leader and open a leave menu for everyone; in a lockstep run they are
+// replaced by the per-player checks here. All of it runs at frame ends from the synced pads, the same on every copy.
+namespace lssafe {
+using lsnet::rd;using lsnet::seat_slot;
+enum Kind:uint8_t{None,Edge,Door,Car};
+static const char *const kind_name[4]={"none","edge","door","car"};
+constexpr uint32_t CountFrames=180,HoldFrames=30,RearmFrames=20;
+// hidden while safe: nocollide, nopick, unseen, invisible, noshadow, no_hit, no_do_damage, no_shoot (THING bytes)
+static const int Flag[8]={0x0d,0x11,0x12,0x13,0x14,0x27a,0x27b,0x27d};
+struct Seat{uint8_t kind;bool armed,want_out;uint32_t since,touch;uint8_t room,flags[8];float pin[2],back[2],hist[32][2];float sx,sy;lockstep::Pad last;bool was_in_car;};
+static Seat seat[4];static uint32_t frame,countdown_at,walk,location;static bool installed; // walk: walking frames this location (tests)
+static void log_safe(const char *s){char t[200];snprintf(t,sizeof(t),"lockstep safe: frame %u: %s",frame,s);log_line(t);}
+static uint8_t *thing_of(int k){return (uint8_t*)uintptr_t(seat_slot(k));}
+static bool alive(const uint8_t *t){return t&&*(const int*)(t+0x254)>0;}
+static bool walking(){return state()==0x4d1400;}
+static const bool off=getenv("DRTC_LS_NO_SAFE")!=nullptr; // (TEST ONLY: the game's own exits, as before)
+static bool running(){return !off&&lsnet::active&&!lsnet::over&&lsnet::players>=1;}
+static bool present(int k){return k<lsnet::players&&k<4&&!lsnet::left_at[k]&&alive(thing_of(k));}
+static int leader(){int i=int(rd(0x9e223c));return i>=0&&i<4?i:0;}
+static void set_leader(int k){
+    auto t=thing_of(k);if(!t)return;
+    FN(0x446a00,void,int)(k);FN(0x4549d0,void,uint8_t*)(t); // _leader_set_playerid, _leader_thing_sync
+    char s[80];snprintf(s,sizeof(s),"the lead goes to player %d",k+1);log_safe(s);
+}
+// a script word run as this survivor (`player` is the leader's seat; it points at them for the call)
+static void as_player(uint8_t *t,const char *script){
+    auto slot=(uint8_t**)uintptr_t(0x9e20e8+4*leader());auto keep=*slot;*slot=t;eval_local(script);*slot=keep;
+}
+static int script_value(uint8_t *t,const char *script){
+    auto slot=(uint8_t**)uintptr_t(0x9e20e8+4*leader());auto keep=*slot;*slot=t;eval_local(script);int v=lsnet::vm_pop();*slot=keep;return v;
+}
+static void go_safe(int k,Kind kind){
+    Seat &s=seat[k];auto t=thing_of(k);if(!t||s.kind)return;
+    s.kind=kind;s.since=frame;s.want_out=false;s.room=t[4];
+    memcpy(s.pin,t+0x2c,8);memcpy(s.back,s.hist[(frame-HoldFrames)&31],8); // (where they were half a second ago: inside)
+    if(kind!=Car)for(int i=0;i<8;i++){s.flags[i]=t[Flag[i]];t[Flag[i]]=1;}
+    char m[80];snprintf(m,sizeof(m),"player %d is safe (%s)",k+1,kind_name[kind]);log_safe(m);
+    countdown_at=0;
+}
+static void back_in(int k,bool to_pin){
+    Seat &s=seat[k];auto t=thing_of(k);Kind kind=Kind(s.kind);if(!kind)return;
+    s.kind=None;s.armed=false;s.touch=frame;s.want_out=false;
+    if(t&&kind==Car){if(t[0x54]||t[0x55])as_player(t,"car-get-out");}
+    else if(t){
+        for(int i=0;i<8;i++)t[Flag[i]]=s.flags[i];
+        const float *p=to_pin?s.pin:s.back;memcpy(t+0x2c,p,8);memcpy(t+0x20,p,8);memset(t+0x38,0,8);
+    }
+    char m[80];snprintf(m,sizeof(m),"player %d is back in (%s)",k+1,kind_name[kind]);log_safe(m);
+}
+// the game's own edge check (mission-events.df edge-leave-check: an open edge of the outside, 16 px) as this survivor,
+// while their stick pushes out through it
+static bool at_edge(int k,uint8_t *t){
+    if(t[4]!=0||t[0x54]||t[0x55]||(seat[k].sx==0&&seat[k].sy==0))return false;
+    if(!script_value(t,"mission{ edge-leave-check }"))return false;
+    seat[k].touch=frame;
+    float x,y,sx=seat[k].sx,sy=seat[k].sy;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);
+    if(y<16)return sy<-.3f;if(x<16)return sx<-.3f;return sx>.3f||sy>.3f;
+}
+// _game_follow_link (thing, tile, tx, ty), from mission_game.h's hook of both its calls: a survivor of ours on a door
+// out of a location with no outside (the game's "leave this location?" for its leader) is safe instead; a safe
+// survivor follows no links. true: handled here (the game's link isn't followed)
+static bool follow_link(uint8_t *t,uint8_t *tile){
+    if(!running()||!t)return false;
+    int k=-1;for(int i=0;i<lsnet::players&&i<4;i++)if(thing_of(i)==t)k=i;
+    if(k<0)return false;
+    if(seat[k].kind)return true;
+    if(tile&&tile[0xfa]==0&&*(uint16_t*)(tile+0xfc)&&rd(0x9dfbec)&&alive(t)&&walking()){
+        seat[k].touch=frame;if(seat[k].armed)go_safe(k,Door);return true;
+    }
+    return false;
+}
+// the leader's edge (0x13) and the car driving off with the leader in it (0x1b, the mission's end): in a run, only
+// this file leaves
+static void __cdecl post_edge(int ev){if(!running())FN(0x478190,void,int)(ev);}
+static void __cdecl post_car_end(int ev){
+    if(!running()){FN(0x478190,void,int)(ev);return;}
+    static uint32_t said;if(frame-said>600||said>frame){said=frame;log_safe("the car reached the edge (waits for everyone)");}
+}
+static bool redirect(uint32_t site,uint32_t expect,void *to,const char *what){
+    auto p=(uint8_t*)uintptr_t(site);int32_t rel;memcpy(&rel,p+1,4);
+    if((p[0]!=0xE8&&p[0]!=0xE9)||site+5+rel!=expect){char m[120];snprintf(m,sizeof(m),"lockstep safe: %s not found",what);log_line(m);return false;}
+    DWORD old;if(!VirtualProtect(p,5,PAGE_EXECUTE_READWRITE,&old))return false;
+    rel=int32_t(uint32_t(uintptr_t(to))-(site+5));memcpy(p+1,&rel,4);
+    VirtualProtect(p,5,old,&old);FlushInstructionCache(GetCurrentProcess(),p,5);return true;
+}
+static void install(){
+    if(installed)return;installed=true;
+    bool ok=redirect(0x4678a7,0x478190,(void*)&post_edge,"edge event");
+    ok&=redirect(0x4bcb4a,0x478190,(void*)&post_car_end,"car end");
+    log_line(ok?"lockstep safe: in":"lockstep safe: partly in");
+}
+static void reset(){memset(seat,0,sizeof(seat));for(auto &s:seat){s.armed=true;s.was_in_car=true;}countdown_at=walk=location=0;}
+static bool pressed(const lockstep::Pad &now,const lockstep::Pad &was,uint32_t bit){return (now.buttons&bit)&&!(was.buttons&bit);}
+// at the end of frame f-1 with everyone's pads for frame f (after the vote): a safe player's pad is theirs alone (USE
+// takes them back in); the game gets a still pad for them
+static void pads(uint32_t f,lockstep::Pad *in){
+    for(int k=0;k<4;k++){
+        Seat &s=seat[k];const lockstep::Pad p=in[k];
+        float sx=std::abs(p.axes[0])>8000?p.axes[0]/32767.f:0.f,sy=std::abs(p.axes[1])>8000?p.axes[1]/32767.f:0.f;
+        if(p.buttons&(1u<<13))sx=-1;if(p.buttons&(1u<<14))sx=1;if(p.buttons&(1u<<11))sy=-1;if(p.buttons&(1u<<12))sy=1;
+        s.sx=sx;s.sy=sy;
+        if(s.kind&&running()&&walking()){
+            static const bool scripted=getenv("DRTC_LS_TEST_SAFE")!=nullptr; // (TEST ONLY: the bots press USE at random)
+            if(!scripted&&pressed(p,s.last,1u<<0)&&f-s.since>=HoldFrames)s.want_out=true;
+            in[k]=lockstep::Pad{};
+        }
+        s.last=p;
+    }
+}
+// TEST ONLY: DRTC_LS_TEST_SAFE="location.frame:seat[,...]" (the location's walking frames, counted from 0 per
+// location left the safe way): seat (1-4) goes safe at the edge kind where they stand; "-seat" steps them back in;
+// "seat c" puts them in the car (the game's .enter)
+static void test(){
+    static const char *ts=getenv("DRTC_LS_TEST_SAFE");if(!ts)return;
+    for(const char *q=ts;q&&*q;){
+        uint32_t loc=uint32_t(atoi(q)),at=uint32_t(atoi(strchr(q,'.')?strchr(q,'.')+1:q));const char *c=strchr(q,':');if(!c)break;int k=atoi(c+1);bool car=strchr(c,'c')&&(!strchr(c,',')||strchr(c,'c')<strchr(c,','));
+        if(loc==location&&at==walk){
+            int i=std::abs(k)-1;auto t=i>=0&&i<4?thing_of(i):nullptr;
+            if(t&&k>0&&car){as_player(t,"mission.vehicle@ player .enter");char m[60];snprintf(m,sizeof(m),"test: player %d into the car",k);log_safe(m);}
+            else if(t&&k>0)go_safe(i,Edge);
+            else if(t&&k<0)seat[i].want_out=true;
+        }
+        q=strchr(q,',');if(q)q++;
+    }
+}
+static void leave(){
+    bool car=false,edge=false;int out=-1;
+    for(int k=0;k<lsnet::players&&k<4;k++)if(present(k)&&seat[k].kind){if(seat[k].kind==Car)car=true;if(seat[k].kind==Edge)edge=true;if(out<0||seat[k].kind==Car)out=k;}
+    if(out<0)return;
+    uint8_t *lead=thing_of(out);uint8_t room=*(uint8_t*)0x9d6294;
+    for(int k=0;k<lsnet::players&&k<4;k++){
+        if(!seat[k].kind)continue;
+        bool in_car=seat[k].kind==Car;
+        if(!in_car)back_in(k,true);else seat[k].kind=None;
+        auto t=thing_of(k);if(!t)continue;
+        if(t[4]!=room&&!t[0x54]&&!t[0x55]){float x,y;memcpy(&x,lead+0x2c,4);memcpy(&y,lead+0x30,4);FN(0x448990,void,uint8_t*,int,int,int)(t,room,int(x),int(y));}
+        if(car&&!in_car&&alive(t))as_player(t,"mission.vehicle@ player .enter");
+    }
+    if(leader()!=out)set_leader(out);
+    location++;walk=0;
+    for(auto &s:seat){s.armed=false;s.touch=frame;}
+    int car_on_map=0;if(!car){eval_local("mission.vehicle@");car_on_map=lsnet::vm_pop();}
+    char m[120];snprintf(m,sizeof(m),"everyone is out: leaving (%s)",car?"the car":car_on_map&&edge?"on foot; the car stays: the game asks":edge?"the edge":"the door");log_safe(m);
+    if(car)FN(0x478190,void,int)(0x1b);                       // MAIN_EVENT_MISSION_END: as when the car drives off
+    else if(car_on_map&&edge)FN(0x478190,void,int)(0x13);     // the game's own leave menu: it warns the car is left
+    else eval_local("mission{ walk-try-end-mission }");       // the game's "Yes, let's go"
+}
+// every frame end, on every copy (after the seats)
+static void step(uint32_t f){
+    frame=f;
+    if(!running())return;
+    // (in the car: only climbing in counts; a location starts with everyone in it, driving in)
+    bool in_car[4];for(int k=0;k<4;k++){auto t=thing_of(k);in_car[k]=!t||t[0x54]||t[0x55]||!walking();bool was=seat[k].was_in_car;seat[k].was_in_car=in_car[k];in_car[k]=in_car[k]&&!was;if(t)memcpy(seat[k].hist[f&31],t+0x2c,8);}
+    if(!walking()){countdown_at=0;return;}
+    if(++walk==1){char m[60];snprintf(m,sizeof(m),"location %u: walking",location);log_safe(m);}
+    test();
+    int players=std::min(lsnet::players,4);
+    for(int k=0;k<players;k++){
+        Seat &s=seat[k];auto t=thing_of(k);
+        if(!present(k)){if(s.kind&&s.kind!=Car&&t)back_in(k,true);s.kind=None;continue;}
+        if(s.kind==Car&&!t[0x54]&&!t[0x55]){s.kind=None;s.armed=false;s.touch=f;log_safe("a player left the car");}
+        if(s.kind&&s.want_out){back_in(k,false);continue;}
+        if(s.kind&&s.kind!=Car){
+            if(t[4]!=s.room){s.room=t[4];memcpy(s.pin,t+0x2c,8);memcpy(s.back,s.pin,8);} // (the group went through a door)
+            memcpy(t+0x2c,s.pin,8);memcpy(t+0x20,s.pin,8);memset(t+0x38,0,8);
+            for(int i=0;i<8;i++)t[Flag[i]]=1;
+            continue;
+        }
+        if(s.kind)continue;
+        if(!s.armed&&f-s.touch>RearmFrames)s.armed=true;
+        if(t[0x54]||t[0x55]){if(in_car[k]&&s.armed)go_safe(k,Car);continue;}
+        if(at_edge(k,t)&&s.armed)go_safe(k,Edge);
+    }
+    // the lead stays with someone still searching
+    int l=leader();
+    if(seat[l].kind)for(int k=0;k<players;k++)if(present(k)&&!seat[k].kind){set_leader(k);break;}
+    int searching=0,safe=0;
+    for(int k=0;k<players;k++)if(present(k)){if(seat[k].kind)safe++;else searching++;}
+    if(!safe||searching){if(countdown_at){countdown_at=0;log_safe("countdown off");}return;}
+    if(!countdown_at){countdown_at=f;log_safe("everyone living is safe: leaving in 3 s");}
+    else if(f-countdown_at>=CountFrames){countdown_at=0;leave();}
+}
+}
+static void ls_safe_pads(uint32_t f,lockstep::Pad *in){lssafe::pads(f,in);}
+static void ls_safe_step(uint32_t f){lssafe::step(f);}
+static int ls_safe_kind(int k){return k>=0&&k<4&&lssafe::running()?lssafe::seat[k].kind:0;}
+static int ls_safe_left(){return lssafe::countdown_at&&lssafe::running()?int(lssafe::CountFrames-(lssafe::frame-lssafe::countdown_at)):-1;}
+// a player's own survivor in a run: the game's follower logic (copy the leader in and out of the car) doesn't pull
+// someone walking into the car, or someone who climbed in back out. (Arriving, still in the car: it lets them out.)
+static bool ls_safe_player(uint8_t *t){
+    if(!t||!lssafe::running())return false;
+    for(int k=0;k<lsnet::players&&k<4;k++)if(lssafe::thing_of(k)==t)return !(t[0x54]||t[0x55])||lssafe::seat[k].kind==lssafe::Car;
+    return false;
+}
+static bool ls_safe_link(uint8_t *t,void *tile){return lssafe::follow_link(t,(uint8_t*)tile);}
+static void ls_safe_reset(){lssafe::reset();}
+static void ls_safe_install(){lssafe::install();}

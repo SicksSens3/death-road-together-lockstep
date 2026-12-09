@@ -376,7 +376,7 @@ static void test_guest_items(int seat,uint8_t *t,unsigned pressed){
 }
 // Players' own survivors don't copy their leader in and out of the car (the follower logic, 0x4694a0: a
 // follower gets in when its leader is in, out when it's out). Bots still do.
-extern "C" int __cdecl dr_player_survivor(uint8_t *t){return active&&hosting&&t&&seat_of(t)>=0;}
+extern "C" int __cdecl dr_player_survivor(uint8_t *t){return (active&&hosting&&t&&seat_of(t)>=0)||ls_safe_player(t);} // (lockstep too: ls_safe.h)
 __attribute__((naked)) static void follow_car_stub(){
     __asm__ volatile(
         "push %eax\n push %ecx\n push %edx\n push %edx\n call _dr_player_survivor\n add $4,%esp\n"
@@ -502,6 +502,7 @@ static void read_human_input(uint8_t *t){
     }
 }
 static int follow_link(uint8_t *t,void *tile,int x,int y){
+    if(ls_safe_link(t,tile))return 0; // (lockstep: a door out is a safe zone, ls_safe.h)
     const int result=with_owner(t,[&]{return FN(0x454b20,int,uint8_t*,void*,int,int)(t,tile,x,y);});
     return result;
 }

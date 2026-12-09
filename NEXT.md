@@ -1,5 +1,30 @@
 # Where we left off
 
+**2026-12-08 (after v0.6.7, not released yet): exits are safe zones** (the owner's design; src/online/ls_safe.h).
+- A player who walks off an open map edge (mission-events.df edge-leave-check, run as them, stick pushing out), onto
+  a door out of a no-outside location (tile 0xfa==0, 0x9dfbec; from mission_game.h's follow_link hook) or into the
+  car is SAFE: hidden and pinned where they left (THING bytes nocollide/nopick/unseen/invisible/noshadow/no_hit/
+  no_do_damage/no_shoot set each frame, restored after), their pad goes to the game still, the shared camera (the
+  leader) is theirs, and their screen says SAFE - SPECTATING / PRESS USE TO GO BACK IN (IN THE CAR: GET OUT).
+  USE (after 30 frames) puts them back where they were half a second before the exit. Re-arms 20 frames off it.
+- The leader going safe hands the lead (_leader_set_playerid 0x446a00 + _leader_thing_sync 0x4549d0) to a player
+  still searching, so doors keep working for the group.
+- The game's own leader-only exits are off in a run: the edge event post (0x4678a7, MAIN_EVENT 0x13) and the car
+  driving off with the leader (0x4bcb4a, 0x1b = mission end). Once every living player is safe: 3 s countdown
+  (EVERYONE'S OUT - LEAVING IN N, anyone stepping in cancels), then: anyone in the car -> the rest .enter it and
+  0x1b; on foot with the car still on the map -> the game's LEAVING menu (0x13; it warns the car is left: a vote);
+  else mission{ walk-try-end-mission } (the game's "yes, let's go").
+- Car: only climbing in counts (a location starts with everyone in it). The follower logic (0x4694a0, copy the
+  leader in/out of the car) no longer pulls a walking player in or a player who climbed in out (dr_player_survivor).
+  That copying was why one player getting in the car took everyone.
+- TEST ONLY: DRTC_LS_TEST_SAFE="location.walkframe:seat[,...]" ("-seat" back in, "seat c" into the car; USE then
+  doesn't bring a safe bot back); DRTC_LS_NO_SAFE=1 turns it all off.
+- Bench: 2 players, bots: real door exits (both safe, lead handed over, left on the countdown), a real edge exit,
+  scripted edge safe/back in, P1 in the car staying in while P2 walks, both out -> drove off with the car, back on
+  the road with both; a dead leader + the last living player safe -> left. 0 splits in all. 3 players at 40 ms to game
+  over: 13930 checks, 0 splits (bots going safe at doors and coming back in over and over).
+- Not tried with real people yet: a non-leader using the car's own GET IN (the car's cyoa uses `player`, the leader).
+
 **2026-12-08: v0.6.7 released** (zip sha256 19bec043443473a5a6b699fb1871aef5d8ec3adc7d0cf9e2cbf3c1ab0dd45244): vote
 fixes from the owner's playtest, and SPECTATING.
 - **Votes showed on a question still typing** (the owner's screenshot: "Do you want to leave thi" with two paint
