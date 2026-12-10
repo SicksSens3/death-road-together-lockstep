@@ -7,10 +7,15 @@
 // of it. Each side writes the same report (which thing, which bytes, both values, both PCs' processors and x87
 // control words) to Online Mod/split-report.txt and its log, and shows OUT OF SYNC. One player's report is enough.
 //
+// Who owns what: each player's own survivor is theirs (their PC's copy is the truth: nobody is moved to where the host
+// had them), everything else is the host's (zombies, loot, cars, the AI followers, the RNG).
+//
 // Correction: the host also puts a mark on its own pad a few frames ahead (the newest frame it hasn't sent yet), so
 // every copy sees it at the same frame F. At the end of F the host sends its things and RNG words for F; each guest
 // waits for them (about one ping) and copies in every value that differs, except memory addresses (they always differ
-// between PCs, and copying one would crash). The copies then hash the same again. A thing that exists on only one
+// between PCs, and copying one would crash), and except its own survivor. At the same frame each guest sends the host
+// its own survivor (OwnOp); the host copies it in and passes it on to the other guests, who copy it in too. The copies
+// then hash the same again. A thing that exists on only one
 // side can't be fixed this way. There is no limit: while the copies differ, the host corrects them at most once a
 // second (Gap frames apart), all run long (the first version stopped after 12, and a run that split in its first menu
 // stayed split for good: zombies and loot in different places on each PC).
@@ -20,7 +25,8 @@ static Snap ring[64];
 static uint32_t split_frame;      // the split being handled (0: none)
 static uint32_t fix_frame;        // host: the frame of the last correction scheduled (splits up to it are covered)
 static unsigned fixes,reports;
-constexpr unsigned MaxReports=4;constexpr uint32_t Gap=60;
+static const unsigned MaxReports=getenv("DRTC_TEST_REPORTS")?unsigned(atoi(getenv("DRTC_TEST_REPORTS"))):4; // (TEST ONLY: more)
+constexpr uint32_t Gap=60;
 constexpr uint32_t FixMark=1u<<31; // on the host's pad: correct at the end of this frame
 static bool fix_wanted;
 static uint64_t warn_until;static char warn[160];static float warn_rgb[3];
@@ -74,6 +80,11 @@ static void take(uint32_t f){
         float x;memcpy(&x,t+0x2c,4);x+=.01f;memcpy(t+0x2c,&x,4);
         char m[96];snprintf(m,sizeof(m),"lockstep sync: test nudge: thing %u moved at frame %u",id,f);log_line(m);break;
     }
+    // TEST ONLY: DRTC_TEST_NUDGE_ME=frame moves this copy's own survivor 2 px right (and again each DRTC_TEST_NUDGE_EVERY)
+    static const uint32_t me_at=getenv("DRTC_TEST_NUDGE_ME")?uint32_t(atoi(getenv("DRTC_TEST_NUDGE_ME"))):0;
+    if(me_at&&(f==me_at||(nudge_every&&f>me_at&&(f-me_at)%nudge_every==0))&&lsnet::me>=0&&lsnet::me<4)
+        if(auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*lsnet::me)){float x;memcpy(&x,t+0x2c,4);x+=2.f;memcpy(t+0x2c,&x,4);
+            char m[96];snprintf(m,sizeof(m),"lockstep sync: test nudge: my survivor moved 2 px at frame %u (x %.2f)",f,x);log_line(m);}
     // TEST ONLY: DRTC_TEST_EXTRA=frame gives this copy an extra thing (a copy of the last live non-player one in a free
     // slot); DRTC_TEST_DROP=frame frees the last live non-player thing on this copy
     static uint32_t extra_at=getenv("DRTC_TEST_EXTRA")?uint32_t(atoi(getenv("DRTC_TEST_EXTRA"))):0,drop_at=getenv("DRTC_TEST_DROP")?uint32_t(atoi(getenv("DRTC_TEST_DROP"))):0;
@@ -99,11 +110,22 @@ static void take(uint32_t f){
 // thing: id, which dwords are allocated addresses on the sender (a bit each), ThingSize bytes; a correction then has
 // the number of .bss pages and their hashes. Sent in pieces of 1000 bytes
 // ('L','S',PieceOp, part, parts, bytes), like the run save: the test bench's network takes at most 2 KB a message.
-constexpr uint8_t SplitOp=11,ReportOp=12,PieceOp=13,FixOp=14;
+constexpr uint8_t SplitOp=11,ReportOp=12,PieceOp=13,FixOp=14,OwnOp=15;
 constexpr unsigned Dwords=lockstep::ThingSize/4,MaskBytes=(Dwords+7)/8,Per=2+MaskBytes+lockstep::ThingSize;
 constexpr size_t Head=3+4+4+8+2+4+48+2;
 static std::vector<uint8_t> pieces;static uint16_t pieces_next;
 static std::vector<uint8_t> fix_data;static uint32_t fix_ready=UINT32_MAX; // guest: the correction that came, for this frame
+// a player's own survivor at a correction frame, from their own PC ('L','S',OwnOp, frame, seat, id, mask, record)
+constexpr size_t OwnSize=3+4+1+2+MaskBytes+lockstep::ThingSize;
+struct Own{uint32_t f=UINT32_MAX;uint16_t id=0;uint8_t mask[MaskBytes]{};uint8_t rec[lockstep::ThingSize]{};};
+static Own own[4];
+static uint16_t seat_thing(int k){
+    auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*k);if(!t)return 0;uintptr_t d=uintptr_t(t)-lockstep::Things;
+    if(uintptr_t(t)<lockstep::Things||d%lockstep::ThingSize)return 0;unsigned id=unsigned(d/lockstep::ThingSize);return id>0&&id<lockstep::ThingCount?uint16_t(id):0;
+}
+// the seats whose survivor comes from another PC than the host: the guests still in the run
+static const bool host_owns=getenv("DRTC_TEST_HOST_OWNS")!=nullptr; // TEST ONLY: the host's copy of every survivor wins (the 0.6.10 way)
+static bool remote(int k,uint32_t f){return !host_owns&&k>0&&k<lsnet::players&&(lsnet::human_mask&(1u<<k))&&!lsnet::gone(k,f);}
 static void send_snap(int to_peer,uint32_t f,uint8_t kind){ // to_peer -1: every guest
     Snap &s=ring[f&63];if(s.frame!=f)return;
     const bool pages=kind==FixOp;
@@ -179,7 +201,7 @@ static bool player_thing(const uint8_t *t){for(int k=0;k<4;k++)if(*(const uint8_
 // turned into ours through the things we both have (the same field holding it on both sides); a thing only the host
 // has is made only if every address in it can be turned into ours. A thing only we have is freed the way the game
 // frees one (the whole record zeroed), which also keeps the next new things in the same slots on every PC.
-static void apply_fix(){
+static void apply_fix(uint16_t skip){ // skip: our own survivor (ours is the truth)
     Parsed p;if(!parse(fix_data.data(),fix_data.size(),p))return;
     // (first, which .bss pages differ: our memory as it is now, before the correction, at the same frame as theirs)
     unsigned page_diffs=0;char pages_text[300];int pk=0;pages_text[0]=0;
@@ -203,6 +225,7 @@ static void apply_fix(){
     unsigned changed=0,values=0,kept=0,made=0,unmade=0,freed=0;
     for(unsigned i=0;i<p.count;i++){
         const uint8_t *e=p.things+i*Per;uint16_t id;memcpy(&id,e,2);if(id==0||id>=lockstep::ThingCount)continue;
+        if(id==skip)continue;
         const uint8_t *mask=e+2,*tb=e+2+MaskBytes;
         auto t=(uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);
         if(!tid){ // only the host has it: make it, if every address in it is one we know
@@ -234,6 +257,36 @@ static void apply_fix(){
         if(FILE *out=fopen(path,"ab")){fprintf(out,"%s\r\n",m);fclose(out);}
     }
 }
+// a player's own survivor, as their PC has it: every value but memory addresses (ours are kept)
+static void apply_own(int k,const Own &o){
+    if(!o.id||o.id>=lockstep::ThingCount)return;
+    auto t=(uint8_t*)(lockstep::Things+o.id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);if(!tid)return;
+    float before[2];memcpy(before,t+0x2c,8);unsigned values=0;
+    for(unsigned w=0;w<Dwords;w++){
+        uint32_t a,c;memcpy(&a,t+w*4,4);memcpy(&c,o.rec+w*4,4);if(a==c||masked(o.mask,w)||heap_address(a))continue;
+        memcpy(t+w*4,&c,4);values++;
+    }
+    float after[2];memcpy(after,t+0x2c,8);
+    char m[160];snprintf(m,sizeof(m),"lockstep sync: frame %u: player %d's survivor from their PC: %u values, moved %.2f,%.2f",o.f,k+1,values,after[0]-before[0],after[1]-before[1]);log_line(m);
+}
+// guest, at a correction frame: our own survivor (as we have it at the end of f) to the host
+static void send_own(uint32_t f){
+    uint8_t m[OwnSize]{};m[0]='L';m[1]='S';m[2]=OwnOp;memcpy(m+3,&f,4);m[7]=uint8_t(lsnet::me);
+    uint16_t id=seat_thing(lsnet::me);Snap &s=ring[f&63];size_t j=0;
+    if(s.frame==f)while(j<s.ids.size()&&s.ids[j]!=id)j++;
+    if(!id||s.frame!=f||j==s.ids.size())id=0; // (none: dead, or no copy of the frame; the host doesn't wait for it)
+    memcpy(m+8,&id,2);
+    if(id){const uint8_t *t=&s.data[j*lockstep::ThingSize];uint8_t *mask=m+10;
+        for(unsigned d=0;d<Dwords;d++){uint32_t v;memcpy(&v,t+d*4,4);if(heap_address(v))mask[d/8]|=uint8_t(1u<<(d%8));}
+        memcpy(m+10+MaskBytes,t,lockstep::ThingSize);}
+    lsnet::send_raw(peers[0],m,OwnSize);
+}
+static void take_own(const uint8_t *b,size_t n,int from){
+    if(n!=OwnSize)return;int k=b[7];if(k<1||k>3)return;
+    if(hosting&&k!=from+1)return; // (a guest only speaks for its own survivor)
+    Own &o=own[k];memcpy(&o.f,b+3,4);memcpy(&o.id,b+8,2);memcpy(o.mask,b+10,MaskBytes);memcpy(o.rec,b+10+MaskBytes,lockstep::ThingSize);
+    if(hosting)lsnet::send_to_guests(b,n,from); // (on to the other guests)
+}
 // TEST ONLY (DRTC_TEST_BSS_DUMP=1): the game's .bss as it is now, to profile_n/.../bss_<frame>.bin
 static void dump_bss(uint32_t f){
     static const bool on=getenv("DRTC_TEST_BSS_DUMP")!=nullptr;if(!on)return;
@@ -245,14 +298,22 @@ static void fix_point(uint32_t f,bool marked){
     if(static const uint32_t every=getenv("DRTC_TEST_BSS_EVERY")?uint32_t(atoi(getenv("DRTC_TEST_BSS_EVERY"))):0;every&&f%every==0)dump_bss(f);
     if(!marked)return;
     dump_bss(f);
-    if(hosting){send_snap(-1,f,FixOp);fixes++;split_frame=0;}
-    else{
-        uint64_t start=GetTickCount64();
-        while(fix_ready!=f&&GetTickCount64()-start<5000&&!lsnet::over){lsnet::pump();Sleep(0);}
+    uint64_t start=GetTickCount64();
+    auto owns_in=[&]{for(int k=1;k<4;k++)if(remote(k,f)&&k!=lsnet::me&&own[k].f!=f)return false;return true;};
+    if(hosting){
+        send_snap(-1,f,FixOp); // the world, as we have it (each guest keeps its own survivor)
+        while(!owns_in()&&GetTickCount64()-start<3000&&!lsnet::over){lsnet::pump();Sleep(0);}
+        for(int k=1;k<4;k++)if(remote(k,f)){if(own[k].f==f)apply_own(k,own[k]);else{char m[80];snprintf(m,sizeof(m),"lockstep sync: frame %u: player %d's survivor didn't come",f,k+1);log_line(m);}}
+        take(f);fixes++;split_frame=0;
+    }else{
+        if(!host_owns)send_own(f);
+        while((fix_ready!=f||!owns_in())&&GetTickCount64()-start<5000&&!lsnet::over){lsnet::pump();Sleep(0);}
         if(fix_ready!=f){log_line("lockstep sync: the host's correction didn't come");split_frame=0;return;}
-        apply_fix();take(f);fixes++;split_frame=0;
-        char w[80];snprintf(w,sizeof(w),"lockstep sync: frame %u: waited %u ms for the host's correction",f,unsigned(GetTickCount64()-start));log_line(w);
+        apply_fix(host_owns?0:seat_thing(lsnet::me));
+        for(int k=1;k<4;k++)if(remote(k,f)&&k!=lsnet::me&&own[k].f==f)apply_own(k,own[k]);
+        take(f);fixes++;split_frame=0;
     }
+    {char w[80];snprintf(w,sizeof(w),"lockstep sync: frame %u: waited %u ms for the correction",f,unsigned(GetTickCount64()-start));log_line(w);}
     if(fixes<=3){char t[120];snprintf(t,sizeof(t),"Back in sync (corrected at frame %u)",f);show(t,.45f,1,.5f,2500);}
 }
 // host: player k's hash for frame f differs from ours
@@ -273,6 +334,7 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(hosting||n!=7)return;uint32_t f;memcpy(&f,b+3,4);
         split_frame=f;send_snap(0,f,ReportOp);
         char t[120];snprintf(t,sizeof(t),"Out of sync at frame %u: correcting...",f);show(t,1,.75f,.3f,4000);
+    }else if(b[2]==OwnOp){take_own(b,n,from);
     }else if(b[2]==PieceOp&&n>7){ // (reliable and in order: part 0 starts a new message)
         uint16_t a,z;memcpy(&a,b+3,2);memcpy(&z,b+5,2);
         if(a==0){pieces.clear();pieces_next=0;}
@@ -282,7 +344,6 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(pieces[2]==ReportOp)write_report(pieces.data(),pieces.size());
         else if(pieces[2]==FixOp&&!hosting){fix_data=pieces;uint32_t f;memcpy(&f,pieces.data()+3,4);fix_ready=f;}
     }
-    (void)from;
 }
 static void draw(){
     if(!warn_until||GetTickCount64()>warn_until)return;
@@ -297,4 +358,4 @@ static void ls_sync_fix_point(uint32_t f,bool marked){lssync::fix_point(f,marked
 static void ls_sync_mark(lockstep::Pad &pad,uint32_t g){lssync::mark(pad,g);}
 static void ls_sync_split(int k,uint32_t f){lssync::host_split(k,f);}
 static void ls_sync_receive(int from,const uint8_t *b,size_t n){lssync::receive(from,b,n);}
-static void ls_sync_reset(){lssync::reset();}
+static void ls_sync_reset(){lssync::reset();for(auto &o:lssync::own)o.f=UINT32_MAX;}

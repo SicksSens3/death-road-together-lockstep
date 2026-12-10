@@ -21,7 +21,7 @@ namespace lsnet {
 constexpr uint32_t Delay=3,MaxDelay=15,Window=24;
 static uint32_t delay=Delay,sent_to,applied;
 static uint32_t start_delay; // the delay a run starts with (GO carries it, so every copy starts the same) // sent_to: the last frame our pad is in; applied: the last frame applied
-enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20,StatsChunk=21}; // (11-14: ls_sync.h)
+enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20,StatsChunk=21}; // (11-15: ls_sync.h)
 // the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
 // the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
 static uint8_t ready_mask,count_left;static uint64_t count_from;
@@ -227,7 +227,7 @@ static void receive(int from,const uint8_t *b,size_t n){
         unsigned i=f&63;guest_hash[from+1][i]=h;guest_hash_frame[from+1][i]=f;
         compare(from+1,f);
         break;}
-    case 11:case 12:case 13:ls_sync_receive(from,b,n);break; // split reports (ls_sync.h)
+    case 11:case 12:case 13:case 15:ls_sync_receive(from,b,n);break; // split reports (ls_sync.h)
     }
 }
 static void pump(){

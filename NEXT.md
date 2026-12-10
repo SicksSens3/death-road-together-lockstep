@@ -1,7 +1,18 @@
 # Where we left off
 
-**2026-12-09: v0.6.10 built and install-checked, NOT released yet** (zip sha256 1b3369c5f8fdfed3fe63a0cb8cd7a6b59cc12362cbd89614a6939e59d5e34db2;
-waiting for the owner's go). The owner's first real 2-player game on v0.6.9 split for good:
+**2026-12-09: v0.6.10 built and install-checked, NOT released yet** (zip sha256 02cca6648c7e0f99ebd0e2c8d5a2a4471d510b7aceeb4e0d9e19b6df8f3b731d;
+waiting for the owner's go).
+- Ownership in corrections (the owner's rule: everyone is where they see themselves; zombies and loot are P1's):
+  each guest sends its own survivor at the correction frame (OwnOp 15); the host copies it in and passes it to the
+  other guests; a guest keeps its own survivor out of the host's world copy. Values only: addresses stay each PC's.
+  Costs about one ping of waiting on both sides at a correction (63 ms host / 31-47 ms guest at 40 ms lag).
+  Tests: DRTC_TEST_NUDGE_ME=frame (+ DRTC_TEST_NUDGE_EVERY) moves this copy's own survivor 2 px: the host takes it
+  ("player 2's survivor from their PC ... moved 2.00"), one correction per nudge, 2 and 3 players.
+  DRTC_TEST_HOST_OWNS=1: the old way. DRTC_TEST_REPORTS=n: more split reports.
+  Watch: two 3-player runs with both guests nudging every 5 s never settled (old way too): extra hidden survivor
+  fields (+020 oldpos, +034/+038 speed, +1c0.. counters) differed right after each correction; a third run settled
+  fine. Probably the test (a teleport outside the game's update); if a real game shows corrections every second,
+  look there first. The owner's first real 2-player game on v0.6.9 split for good:
 - Cause (both players' online.log): the ballot opened when the question had typed out on THIS PC's screen. Typing
   runs per PC (a busy/unfocused window is late): the guest opened the run's first vote at frame 102, the host at 239.
   The guest's vote at 238 counted only there; the tie dice then applied choice 1 on one PC and 0 on the other, and
