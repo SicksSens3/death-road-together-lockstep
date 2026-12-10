@@ -187,7 +187,9 @@ static void guest_road_hud(){
 namespace native_spectator {
 template<uintptr_t State> static void (*original)();
 static bool wrapped(int s){for(int w:{0x4d1400,0x4d1364,0x4d1374,0x4d1354,0x4d1344,0x4d147c,0x4d145c})if(s==w)return true;return false;}
-template<uintptr_t State> static void render(){
+template<uintptr_t State> static void render_inner();
+template<uintptr_t State> static void render(){lspointer::lend();render_inner<State>();} // (lockstep: this PC's mouse while drawing, until the frame's end)
+template<uintptr_t State> static void render_inner(){
     if(hosting&&lobby_id&&party_active&&in_shared_run&&(State==0x4d1364||State==0x4d1374))host_road_hud();
     if(static const bool hl=getenv("DRTC_TEST_HUD_LOG")!=nullptr;hl&&hosting&&(State==0x4d1364||State==0x4d1374)){ // tests only
         static int logged;static uint64_t at;

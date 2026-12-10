@@ -608,6 +608,24 @@ static void restore_stats(){
 }
 static void ls_net_tick(){
     lsnet::lobby_tick();
+    if(static const bool fm=getenv("DRTC_TEST_FIND_MOUSE")!=nullptr;fm){ // TEST ONLY: where the game keeps the mouse (fake moves, then a .bss search)
+        static int n;static std::vector<uint32_t> a;n++;
+        auto move=[](int x,int y){lockstep::Event e=lockstep::event(0x400,0);uint32_t w=1;memcpy(e.b+8,&w,4);memcpy(e.b+20,&x,4);memcpy(e.b+24,&y,4);lockstep::push(e);};
+        const uint32_t lo=0x50c000,hi=0xa41000;auto mem=(const uint32_t*)uintptr_t(lo);size_t cnt=(hi-lo)/4;
+        static std::vector<uint32_t> z;if(n==380)z.assign(mem,mem+cnt);
+        if(n==400)move(123,77);
+        if(n==430)a.assign(mem,mem+cnt);
+        if(n==440)move(201,55);
+        if(n==470){
+            for(size_t i=0;i<cnt;i++)if(z[i]==0&&a[i]!=0&&a[i]==mem[i]&&a[i]<0x10000){char m[100];snprintf(m,sizeof(m),"test: mouse flag? %08x: 0 -> %08x",unsigned(lo+i*4),a[i]);log_line(m);}
+            auto is=[](uint32_t v,float want){float f;memcpy(&f,&v,4);return int32_t(v)==int32_t(want)||(std::isfinite(f)&&std::fabs(f-want)<.01f);};
+            for(size_t i=0;i<cnt;i++){uint32_t A=a[i],B=mem[i];if(A==B)continue;
+                const char *what=is(A,123)&&is(B,201)?"x":is(A,77)&&is(B,55)?"y":nullptr;
+                float fa,fb;memcpy(&fa,&A,4);memcpy(&fb,&B,4);
+                bool ratio=!what&&std::isfinite(fa)&&std::isfinite(fb)&&fa>1&&fb>1&&(std::fabs(fb/fa-201.f/123)<.01f||std::fabs(fb/fa-55.f/77)<.01f);
+                if(what||ratio){char m[120];snprintf(m,sizeof(m),"test: mouse candidate %08x: %08x -> %08x (%g -> %g) %s",unsigned(lo+i*4),A,B,fa,fb,what?what:"scaled");log_line(m);}}
+        }
+    }
     {static bool checked;if(!checked&&at_title()){checked=true;recover_own_stats();}}
     if(stats_swapped&&at_title()&&!lsnet::loading&&!lsnet::armed_start&&(!lsnet::active||lsnet::over))restore_stats();
     if(cust_swapped&&(lsnet::over||(!lsnet::active&&!lsnet::loading&&!lsnet::armed_start)))restore_customs();
@@ -653,7 +671,8 @@ static void ls_net_tick(){
     }
 }
 static bool ls_net_loading(){return lsnet::loading;}
-static void ls_net_frame_hook(uint32_t f){lsnet::frame_hook(f);ls_net_mode=true;ls_experiment_frame(f);} // (+ the test logs and tools)
+static void ls_pointer_restore(); // ls_menu.h
+static void ls_net_frame_hook(uint32_t f){ls_pointer_restore();lsnet::frame_hook(f);ls_net_mode=true;ls_experiment_frame(f);} // (+ the test logs and tools)
 static void ls_rings_install(); // ls_menu.h
 static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install();ls_safe_install();}
 // Each player's own camera, and their own survivor drawn ahead (drawing only). The game's camera (_camera 0xa10340)

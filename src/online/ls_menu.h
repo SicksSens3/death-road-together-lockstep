@@ -115,7 +115,27 @@ static void draw(){
 }
 }
 namespace lspointer {
+// The game keeps the mouse at 0x9525a0/a4 (window pixels, ints) and 0x86c850/54 (its own units, floats), from mouse
+// events; lockstep keeps those from it (they differ per PC). While a screen draws, they hold this PC's own pointer, so
+// the game's hand cursor and its hover (highlights, item popups) follow it; the shared values go back at the frame's end, so
+// the simulation never sees ours. Clicks still go through the pads (ls_vote.h).
+static int32_t keep_i[2];static float keep_f[2];static bool lent;
+static void lend(){
+    if(lent||!lockstep::clock_state.active||lsnet::over)return;
+    const auto &m=lsvote::ptr;
+    auto pi=(int32_t*)0x9525a0;auto pf=(float*)0x86c850;
+    memcpy(keep_i,pi,8);memcpy(keep_f,pf,8);lent=true;
+    if(!m.in)return;
+    static float ratio;if(!ratio){ratio=keep_f[0]>1&&keep_i[0]>1?float(keep_i[0])/keep_f[0]:*(float*)0x4d14ac;if(!(ratio>.1f&&ratio<16))ratio=2;}
+    pi[0]=int32_t(m.x);pi[1]=int32_t(m.y);pf[0]=m.x/ratio;pf[1]=m.y/ratio;
+}
+static void give_back(){ // (at the frame's end, after everything drew: the game's own hand draws after the screens)
+    if(!lent)return;lent=false;
+    memcpy((void*)0x9525a0,keep_i,8);memcpy((void*)0x86c850,keep_f,8);
+}
 static void draw(){
+    static const bool arrow=getenv("DRTC_LS_OWN_ARROW")!=nullptr; // (the old extra arrow: on a real screen the game's hand is the system cursor, already at the mouse)
+    if(!arrow)return;
     const auto &m=lsvote::ptr;
     if(!lockstep::clock_state.active||lsnet::over||!m.in||GetTickCount64()-lsvote::moved_at>3000)return;
     eventvote::load_paint();eventvote::dice::solid=eventvote::particles+63;
@@ -233,3 +253,4 @@ static void ls_lobby_draw(){
     else if(lsnet::mode>=0)lsmenu::text("THE HOST IS PICKING THE GAME MODE",w*.5f,h*.36f+14*u,u,.7f,.7f,.7f,1);
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
 }
+static void ls_pointer_restore(){lspointer::give_back();}
