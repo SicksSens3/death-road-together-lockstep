@@ -135,7 +135,7 @@ static void draw(){
 }
 }
 // the mouse over a vote choice (not while our pause menu covers it; the test bots only with the TEST ONLY switch)
-static void ls_vote_mouse(lockstep::Pad &mine,bool bot){if(!lsmenu::open&&(!bot||lsvote::test_mouse!=-1))lsvote::mouse(mine);}
+static void ls_vote_mouse(lockstep::Pad &mine,bool bot){lsvote::ready(mine);if(!lsmenu::open&&(!bot||lsvote::test_mouse!=-1))lsvote::mouse(mine);}
 static void ls_menu_reset(){lsmenu::open=lsmenu::confirm=false;lsmenu::last={};}
 // Player rings (lockstep, drawing only): a faint ring in the player's vote colour (gold, magenta, cyan, green) at the
 // feet of each player's survivor, so everyone can tell who is who while walking. Drawn just before the room's things

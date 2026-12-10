@@ -11,14 +11,16 @@
 // every copy sees it at the same frame F. At the end of F the host sends its things and RNG words for F; each guest
 // waits for them (about one ping) and copies in every value that differs, except memory addresses (they always differ
 // between PCs, and copying one would crash). The copies then hash the same again. A thing that exists on only one
-// side can't be fixed this way; after MaxFixes corrections in a run the warning stays up instead.
+// side can't be fixed this way. There is no limit: while the copies differ, the host corrects them at most once a
+// second (Gap frames apart), all run long (the first version stopped after 12, and a run that split in its first menu
+// stayed split for good: zombies and loot in different places on each PC).
 namespace lssync {
 struct Snap{uint32_t frame=UINT32_MAX,rng=0,grng[2]{};std::vector<uint16_t> ids;std::vector<uint8_t> data;};
 static Snap ring[64];
 static uint32_t split_frame;      // the split being handled (0: none)
 static uint32_t fix_frame;        // host: the frame of the last correction scheduled (splits up to it are covered)
 static unsigned fixes,reports;
-constexpr unsigned MaxFixes=12,MaxReports=4;
+constexpr unsigned MaxReports=4;constexpr uint32_t Gap=60;
 constexpr uint32_t FixMark=1u<<31; // on the host's pad: correct at the end of this frame
 static bool fix_wanted;
 static uint64_t warn_until;static char warn[160];static float warn_rgb[3];
@@ -66,7 +68,8 @@ static uint64_t page_hash(uint32_t page){
 // end of frame f, every copy: keep this frame's things
 static void take(uint32_t f){
     if(!nudge_read){nudge_read=true;if(const char *v=getenv("DRTC_TEST_NUDGE"))nudge_at=uint32_t(atoi(v));}
-    if(nudge_at&&f==nudge_at)for(unsigned id=5;id<lockstep::ThingCount;id++){
+    static const uint32_t nudge_every=getenv("DRTC_TEST_NUDGE_EVERY")?uint32_t(atoi(getenv("DRTC_TEST_NUDGE_EVERY"))):0; // TEST ONLY: and again every this many frames
+    if(nudge_at&&(f==nudge_at||(nudge_every&&f>nudge_at&&(f-nudge_at)%nudge_every==0)))for(unsigned id=5;id<lockstep::ThingCount;id++){
         auto t=(uint8_t*)(lockstep::Things+id*lockstep::ThingSize);uint16_t tid;memcpy(&tid,t,2);if(!tid)continue;
         float x;memcpy(&x,t+0x2c,4);x+=.01f;memcpy(t+0x2c,&x,4);
         char m[96];snprintf(m,sizeof(m),"lockstep sync: test nudge: thing %u moved at frame %u",id,f);log_line(m);break;
@@ -246,18 +249,19 @@ static void fix_point(uint32_t f,bool marked){
     else{
         uint64_t start=GetTickCount64();
         while(fix_ready!=f&&GetTickCount64()-start<5000&&!lsnet::over){lsnet::pump();Sleep(0);}
-        if(fix_ready!=f){log_line("lockstep sync: the host's correction didn't come");return;}
+        if(fix_ready!=f){log_line("lockstep sync: the host's correction didn't come");split_frame=0;return;}
         apply_fix();take(f);fixes++;split_frame=0;
+        char w[80];snprintf(w,sizeof(w),"lockstep sync: frame %u: waited %u ms for the host's correction",f,unsigned(GetTickCount64()-start));log_line(w);
     }
-    char t[120];snprintf(t,sizeof(t),"Back in sync (corrected at frame %u)",f);show(t,.45f,1,.5f,4000);
+    if(fixes<=3){char t[120];snprintf(t,sizeof(t),"Back in sync (corrected at frame %u)",f);show(t,.45f,1,.5f,2500);}
 }
 // host: player k's hash for frame f differs from ours
 static void host_split(int k,uint32_t f){
-    if(f<=fix_frame||split_frame)return; // (frames before a scheduled correction: it covers them)
+    if(f<=fix_frame+(fix_frame?Gap:0)||split_frame)return; // (frames before a scheduled correction: it covers them; then a second's rest)
     split_frame=f;
     if(reports<MaxReports){uint8_t m[7]={'L','S',SplitOp};memcpy(m+3,&f,4);lsnet::send_raw(peers[k-1],m,7);send_snap(k-1,f,ReportOp);}
-    if(fixes<MaxFixes){fix_wanted=true;char t[120];snprintf(t,sizeof(t),"Out of sync at frame %u: correcting...",f);show(t,1,.75f,.3f,4000);}
-    else{char t[160];snprintf(t,sizeof(t),"OUT OF SYNC at frame %u (too many corrections). Report: split-report.txt in the Online Mod folder",f);show(t,1,.3f,.25f,12000);}
+    fix_wanted=true;
+    if(fixes<3){char t[120];snprintf(t,sizeof(t),"Out of sync at frame %u: correcting...",f);show(t,1,.75f,.3f,2500);}
 }
 // host, after storing its pad for frame g (the newest, not sent yet): mark it if a correction is wanted
 static void mark(lockstep::Pad &pad,uint32_t g){

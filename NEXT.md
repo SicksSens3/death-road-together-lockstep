@@ -1,5 +1,22 @@
 # Where we left off
 
+**2026-12-09: v0.6.10 built and install-checked, NOT released yet** (zip sha256 1b3369c5f8fdfed3fe63a0cb8cd7a6b59cc12362cbd89614a6939e59d5e34db2;
+waiting for the owner's go). The owner's first real 2-player game on v0.6.9 split for good:
+- Cause (both players' online.log): the ballot opened when the question had typed out on THIS PC's screen. Typing
+  runs per PC (a busy/unfocused window is late): the guest opened the run's first vote at frame 102, the host at 239.
+  The guest's vote at 238 counted only there; the tie dice then applied choice 1 on one PC and 0 on the other, and
+  the two runs went different ways (thing counts 87 vs 90 for the rest of the run: zombies and loot in different places).
+- Fix (ls_vote.h): each PC puts Ready (pad bit 23) in its pad while the choices are up on its screen; the ballot opens
+  at the frame every voter's pad says so (same frame on every copy). Once anyone is ready, the others' text stops
+  typing (0xa61478 = 0xa6147c). The native pick (button event 3) is always off; after 600 frames it opens anyway (logged).
+- Why it never healed: ls_sync stopped after 12 corrections, all spent in that menu (nothing there to correct) within
+  5 s. Now unlimited, at most one a second (Gap 60), quieter on screen; the guest logs how long it waited for each
+  (about 47 ms at 40 ms lag: a small hitch, and only while the copies differ).
+- Tests: DRTC_TEST_SLOW_TYPE=150 on the host (types each question late) splits at once with DRTC_TEST_OLD_VOTE=1 (the
+  old way) and stays at 0 splits with the fix; DRTC_TEST_NUDGE_EVERY=120: 43 corrections in a run, each healed;
+  3 players at 40 ms lag, 0 splits, identical vote frames.
+- Still open: "new page typing: ballot closed" reads this PC's typing counter too (could close on one PC only).
+
 **2026-12-08: v0.6.9 released** (zip sha256 798a825b69f8cd0fe7f040f96cb07e0744ec70d6543875cb04de9a9a9cd55a98; released on the owner's go with the checks below still open):
 - ls_safe.h wraps the one _game_thing_cyoa call (0x4646c8 in _handle_use_commands): a player who isn't the leader
   pressing USE on the car (mission.vehicle@) runs it with the leader seat swapped to them, so they get in (car-safe)

@@ -38,6 +38,28 @@ static void scan(){
         choices[count++]={index,b};
     }
 }
+// This PC's screen has the choices up (typed out; this PC's own pause doesn't count: it must not hold the others).
+// Each PC says so in its pad (Ready), and the ballot opens at the frame every voter's pad says so: the text types out
+// on each PC's own screen, at its own pace (a busy or unfocused window can be seconds late), so opening on our own
+// screen's say-so let one PC count votes the others never saw (2026-12-09: a split at the run's first question).
+constexpr uint32_t Ready=1u<<23;
+static uint32_t ready_since;                                       // the frame the first voter was ready (0: none)
+static bool typed(){return *(volatile int*)0xa61478>=*(volatile int*)0xa6147c&&!*(volatile int*)0xa61830;}
+static int buttons_here(){
+    int n=0;
+    for(int i=0;i<*(int*)0x6ca2e0;i++){auto b=btn(i);uintptr_t h=*(uintptr_t*)(b+0xe4);if(h!=0x4329e0&&h!=uintptr_t(&button))continue;int x=*(int*)(b+4);if(x>=0&&x<8)n++;}
+    return n;
+}
+// at our frame end, into the pad we send (also with our pause menu open)
+static void ready(lockstep::Pad &mine){
+    static const int slow=getenv("DRTC_TEST_SLOW_TYPE")?atoi(getenv("DRTC_TEST_SLOW_TYPE")):0; // TEST ONLY: this PC types each question this many frames late
+    static int held;static bool was_typed;
+    if(slow&&eventvote::modal()){
+        bool t=typed();if(was_typed&&!t)held=0;was_typed=t;
+        if(!t&&held<slow){held++;*(volatile int*)0xa61478=0;}
+    }else held=0;
+    if(eventvote::modal()&&typed()&&buttons_here())mine.buttons|=Ready;
+}
 // The mouse (this PC's own) in the shared run. The pointer differs per PC, so it never reaches the game: it goes into
 // our pad (bits 24-29: the game button under it, 1-63; bit 30: a left click on it) and every copy applies it at the
 // same frame like any other input. On a vote, hovering a choice moves this player's cursor there and a click votes
@@ -161,6 +183,7 @@ static void clicks(uint32_t f,lockstep::Pad *in,int players){
     }
 }
 static void step(uint32_t f,lockstep::Pad *in,int players){
+    uint8_t ready=0;for(int k=0;k<4;k++){if(in[k].buttons&Ready)ready|=uint8_t(1u<<k);in[k].buttons&=~Ready;} // (never a game button)
     { // (the vote reads the hover from the pads; anything else the mouse did is a click on a game button)
         lockstep::Pad keep[4];for(int k=0;k<4;k++)keep[k]=in[k];
         clicks(f,in,players);
@@ -175,9 +198,21 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
     if(id&&!applied&&rd(0xa61478)<rd(0xa6147c)){close();for(int k=0;k<4;k++)picks[k]=-1;log_vote("new page typing: ballot closed");}
     scan();
     if(!count){if(id)close();for(int k=0;k<4;k++)last[k]=in[k];return;}
-    if(!id&&!shown()){for(int k=0;k<4;k++)last[k]=in[k];return;} // still typing: A skips the text as usual
+    for(int i=0;i<count;i++)*(void**)(choices[i].button+0xe4)=(void*)button; // (ours from the start: the native pick never runs)
+    static const bool own_screen=getenv("DRTC_TEST_OLD_VOTE")!=nullptr; // TEST ONLY: the old way (opens on this PC's own screen: splits)
+    if(own_screen&&!id&&!shown()){for(int k=0;k<4;k++)last[k]=in[k];return;}
+    if(!id&&!own_screen){
+        uint8_t need=voters(f,players);
+        if((ready&need)!=need){ // not up on every voter's screen yet (A still skips the text as usual)
+            if(!ready){ready_since=0;for(int k=0;k<4;k++)last[k]=in[k];return;}
+            if(!ready_since)ready_since=f;
+            if(!typed())*(volatile int*)0xa61478=*(volatile int*)0xa6147c; // (someone's is up: ours stops typing too)
+            if(f-ready_since<600){for(int k=0;k<4;k++)last[k]=in[k];return;}
+            char t[120];snprintf(t,sizeof(t),"frame %u: voters %x never all ready (ready %x): opening anyway",f,need,ready);log_vote(t);
+        }
+        ready_since=0;open(f,players);
+    }
     if(!id)open(f,players);
-    for(int i=0;i<count;i++)*(void**)(choices[i].button+0xe4)=(void*)button;
     if(winner<0)for(int k=0;k<players;k++)if(members&(1u<<k)){
         int d=dir(in[k]),m=in[k].buttons&MouseBits?position_of(btn_at(int((in[k].buttons&MouseBits)>>MouseShift)-1))+1:0;
         if(d&&d!=dir(last[k])&&picks[k]<0)cursor[k]=(cursor[k]+d+count)%count;
@@ -206,7 +241,7 @@ static void step(uint32_t f,lockstep::Pad *in,int players){
 // a choice button (event 7 draws it, event 3 is the native pick): each voter's paint tag on the choice they voted
 // for, a faint one where their cursor is, and the dice on a roll-off. Drawing only: it reads the vote, never changes it.
 static int button(void *ptr,int event){
-    if(event==3&&id)return 0;
+    if(event==3)return 0; // (a pick is the vote's, at the same frame on every PC)
     int result=FN(0x4329e0,int,void*,int)(ptr,event);
     if(event!=7||!id||!shown()||count<2)return result; // (one button: no vote to show)
     auto b=static_cast<uint8_t*>(ptr);int choice=*(int*)(b+4);
