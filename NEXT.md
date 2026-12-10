@@ -1,5 +1,16 @@
 # Where we left off
 
+**2026-12-09 (later): rooms.** The owner reported (their split v0.6.9 game): P1's camera followed P2, P1's survivor
+vanished, P1 couldn't go through a door. P1's log: "player 1 is safe (door) at 230.8,271.8 room 1" then "the lead goes
+to player 2": the first location's door out is a safe zone; P1 became a spectator. Working as built, but confusing.
+- Found while checking: the engine DOES run survivors in rooms that aren't shown (DRTC_TEST_ROOM="F,seat,room" in
+  ls_safe.h moves a seat there at walking frame F and logs view/rooms every 30 frames: P2 walked around room 0 and back
+  through the door with the view on room 1, 0 splits). But each screen draws only the shown room (0x9d6294):
+  lsview::mine() needs my room == the view, so a player in another room sees the shown room, not themselves.
+  Separate rooms need: draw my own room on my PC (swap 0x9d6294/_map_select/_camera around the room draw, like the
+  camera swap), and check what the native door does to the view when a non-leader crosses (mission_game's with_owner
+  is off in lockstep: it runs only in the main mod's own session).
+
 **2026-12-09: v0.6.10 built and install-checked, NOT released yet** (zip sha256 02cca6648c7e0f99ebd0e2c8d5a2a4471d510b7aceeb4e0d9e19b6df8f3b731d;
 waiting for the owner's go).
 - Ownership in corrections (the owner's rule: everyone is where they see themselves; zombies and loot are P1's):

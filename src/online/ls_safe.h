@@ -189,6 +189,14 @@ static void step(uint32_t f){
     bool in_car[4];for(int k=0;k<4;k++){auto t=thing_of(k);in_car[k]=!t||t[0x54]||t[0x55]||!walking();bool was=seat[k].was_in_car;seat[k].was_in_car=in_car[k];in_car[k]=in_car[k]&&!was;if(t)memcpy(seat[k].hist[f&31],t+0x2c,8);}
     if(!walking()){countdown_at=0;return;}
     if(++walk==1){char m[60];snprintf(m,sizeof(m),"location %u: walking",location);log_safe(m);}
+    if(static const char *tr=getenv("DRTC_TEST_ROOM");tr&&location==0){ // TEST ONLY: "F,seat,room": that seat into that room at walking frame F, then a log every 30 frames
+        int F=0,k=0,r=0;sscanf(tr,"%d,%d,%d",&F,&k,&r);
+        if(int(walk)==F&&k>=1&&k<=4)if(auto t=thing_of(k-1)){float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);
+            FN(0x448990,void,uint8_t*,int,int,int)(t,r,int(x),int(y));char m[120];snprintf(m,sizeof(m),"test: player %d into room %d (of %d) at %.0f,%.0f",k,r,*(int*)0x9e04e0,x,y);log_safe(m);}
+        if(int(walk)>=F-60&&int(walk)<=F+600&&walk%30==0){char m[200];int n=snprintf(m,sizeof(m),"test: view %d sel %d lead %d",*(int*)0x9d6294,FN(0x47d310,int,void)(),leader());
+            for(int j=0;j<lsnet::players&&j<4;j++)if(auto t=thing_of(j)){float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);n+=snprintf(m+n,sizeof(m)-n," | p%d room %d %.1f,%.1f",j+1,t[4],x,y);}
+            log_safe(m);}
+    }
     {static const bool ts=getenv("DRTC_LS_TEST_SAFE")!=nullptr;if(ts){eval_kept("mission.vehicle@");if(lsnet::vm_pop())car_walk++;}} // (TEST ONLY: "v250" = 250 walking frames with the car there)
     test();
     int players=std::min(lsnet::players,4);
