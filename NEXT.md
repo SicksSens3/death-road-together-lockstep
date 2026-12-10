@@ -11,6 +11,8 @@ to player 2": the first location's door out is a safe zone; P1 became a spectato
   camera swap), and check what the native door does to the view when a non-leader crosses (mission_game's with_owner
   is off in lockstep: it runs only in the main mod's own session).
 
+**2026-12-09: v0.6.11 released** (zip sha256 2e36e48218d5651408fe435ea5e0a489a1d36606649822724fd221a6d289c765). One pointer: our extra arrow is off (DRTC_LS_OWN_ARROW brings it back); the game's hand is the system cursor. TODO: menu hover/popups don't follow the mouse (the game computes hover in its shared update) - plan: find what's under this PC's pointer locally and draw the highlight/popup ourselves.
+
 **2026-12-09: v0.6.10 released** (zip sha256 27ac0feb219c3522cae2369f52f44a1cd7a7d5ee4718af9b54fdd315273c440b).
 - Ownership in corrections (the owner's rule: everyone is where they see themselves; zombies and loot are P1's):
   each guest sends its own survivor at the correction frame (OwnOp 15); the host copies it in and passes it to the
