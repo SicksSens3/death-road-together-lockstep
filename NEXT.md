@@ -11,8 +11,7 @@ to player 2": the first location's door out is a safe zone; P1 became a spectato
   camera swap), and check what the native door does to the view when a non-leader crosses (mission_game's with_owner
   is off in lockstep: it runs only in the main mod's own session).
 
-**2026-12-09: v0.6.10 built and install-checked, NOT released yet** (zip sha256 02cca6648c7e0f99ebd0e2c8d5a2a4471d510b7aceeb4e0d9e19b6df8f3b731d;
-waiting for the owner's go).
+**2026-12-09: v0.6.10 released** (zip sha256 27ac0feb219c3522cae2369f52f44a1cd7a7d5ee4718af9b54fdd315273c440b).
 - Ownership in corrections (the owner's rule: everyone is where they see themselves; zombies and loot are P1's):
   each guest sends its own survivor at the correction frame (OwnOp 15); the host copies it in and passes it to the
   other guests; a guest keeps its own survivor out of the host's world copy. Values only: addresses stay each PC's.
