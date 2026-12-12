@@ -46,7 +46,7 @@ You don't need to download anything again. When a new version is out, a pulsing 
 
    ![The countdown](docs/images/lobby-countdown.png)
 
-**Same view for everyone.** In a shared run every PC shows the same 16:9 view of the world, scaled to fit your window (a window of another shape gets black bars). The run also uses the host's custom characters as the people you can meet on the road; your own come back when the run ends, and nothing is saved over them.
+**Same view for everyone.** In a shared run every PC shows the same 16:9 view of the world, scaled to fit your window (a window of another shape gets black bars). The run also uses the host's custom characters as the people you can meet on the road; your own come back when the run ends, and nothing is saved over them. It plays with the host's unlocks and shop upgrades too: yours come back when it ends, with what you earned in the run added.
 
 **In the run:** the mouse works in the menus: point at a choice to move your cursor there and click to vote, click the game's own buttons, and click in the pause menu. Esc opens a pause menu on your screen only. The run keeps going for everyone else, so be quick. **LEAVE THE RUN** takes you back to the title. When a run ends, everyone goes back to the lobby and can start another.
 
@@ -63,7 +63,6 @@ You don't need to download anything again. When a new version is out, a pulsing 
 - **Out of sync.** Every PC runs the whole game, and the games are checked against each other every frame. If they ever differ (zombies in different places on two screens), the top of the screen says *Out of sync... correcting*, and a moment later the host's version is copied to everyone (*Back in sync*). A report of what differed is saved to `split-report.txt` in the `Online Mod` folder: send it to us, it shows what caused it.
 - **If a join fails**, the title screen says why for 10 seconds. "Your game files differ from the host's" means something in one game folder is changed or extra (often a leftover from another mod): both players run Steam's *Verify integrity of game files*, remove any extra files, and run the installer again.
 - **CHECK GAME FILES** (in EXTRA) lists what in your game folder differs from a clean install of this version: extra, missing or changed files. It runs by itself when a join fails because of game files. The full list goes to `Online Mod/game-files-check.txt`; nothing is uploaded.
-- A friend whose shop upgrades differ from the host's gets an upgrade warning when joining. Accept it to join.
 
 ## Removing it
 

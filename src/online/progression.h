@@ -40,7 +40,9 @@ static void join(){
 }
 static void compare(const Shop &remote){
     Shop own=local_shop();offer=remote;
-    if(warnings()&&memcmp(&own,&offer,sizeof(Shop))){
+    // (lockstep: a shared run plays with the host's unlocks and upgrades on every PC and gives each player their own
+    // back when it ends, so different upgrades need no warning and nothing is merged)
+    if(!ls_online&&warnings()&&memcmp(&own,&offer,sizeof(Shop))){
         stage=Confirming;dismiss_local_panel();eval_local("dr-upgrade-warning");
     }else join();
 }
@@ -89,7 +91,7 @@ static void finish_join(){
     using namespace progression;
     if(stage!=Joining||target!=lobby_id||hosting)return;
     auto own=local_shop();
-    for(size_t i=0;i<sizeof(Shop);i++)if(offer.level[i]>own.level[i]){eval_local("dr-merge-shop");break;}
+    if(!ls_online)for(size_t i=0;i<sizeof(Shop);i++)if(offer.level[i]>own.level[i]){eval_local("dr-merge-shop");break;}
     if(remember_off)warning(false);
     clear_preview();
 }
