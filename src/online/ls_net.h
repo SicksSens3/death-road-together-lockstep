@@ -102,6 +102,10 @@ static bool gone(int k,uint32_t f){return left_at[k]&&f>=left_at[k];}
 constexpr uint32_t Regroup=1u<<22; // on the host's pad: someone is waiting to join (never a game button)
 static bool regrouping,saved_now,host_in_run,regroup_seen;static uint64_t regroup_from,wait_seen[4];
 static char want_name[4][40]; // after a regroup: the survivor each seat takes ("" none)
+// after a regroup: the seats new to the run (bit k). One whose player finds no free teammate gets their own lobby
+// character recruited into the team (if it has room), on frame 2 on every copy, the way a new run recruits them
+static uint8_t newcomers;static bool recruiting;
+constexpr size_t NamesBytes=3+sizeof(want_name)+1+3*sizeof(drnet::Character);
 static uint64_t run_id[4]; // host: the Steam id in each seat this run
 static struct Played{uint64_t id;char name[40];}played[8]; // host: who played which survivor (by name), this lobby
 static void notice(const char *s){snprintf(toast,sizeof(toast),"%s",s);toast_until=GetTickCount64()+6000;}
@@ -216,7 +220,7 @@ static void receive(int from,const uint8_t *b,size_t n){
         start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;start_delay=b[6]>=1&&b[6]<=MaxDelay?b[6]:Delay;
         char t[120];snprintf(t,sizeof(t),"lockstep net: GO from the host (%s): %d players, I'm player %d",start_new?"new run":"saved run",players,me+1);log_line(t);
         host_in_run=false;
-        if(start_new){memset(want_name,0,sizeof(want_name));armed_start=true;break;}
+        if(start_new){memset(want_name,0,sizeof(want_name));newcomers=0;armed_start=true;break;}
         for(int file=0;file<2;file++){
             char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\%d.%s",save_dir,SharedSlot,file?"slot":"save");
             if(FILE *f=fopen(path,"wb")){fwrite(save_buf[file],1,save_len[file],f);fclose(f);}
@@ -244,8 +248,12 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(!hosting||n!=3||from<0||from>2)return;
         wait_seen[from+1]=GetTickCount64();break;}
     case Names:{ // host -> guests, before GO after a regroup: the survivor each seat takes
-        if(hosting||n!=3+sizeof(want_name))return;
-        memcpy(want_name,b+3,sizeof(want_name));for(auto &w:want_name)w[39]=0;break;}
+        if(hosting||n!=NamesBytes)return;
+        memcpy(want_name,b+3,sizeof(want_name));for(auto &w:want_name)w[39]=0;
+        newcomers=b[3+sizeof(want_name)]&0x0e;
+        for(int k=1;k<4;k++)if(newcomers&(1u<<k)){drnet::Character c;memcpy(&c,b+4+sizeof(want_name)+(k-1)*sizeof(c),sizeof(c));
+            if(drnet::valid_character(c))seats[k].character=c;else newcomers&=uint8_t(~(1u<<k));} // (the same character on every copy)
+        break;}
     case Hash:{
         if(!hosting||n!=15||from<0||from>2)return;
         uint32_t f;uint64_t h;memcpy(&f,b+3,4);memcpy(&h,b+7,8);
@@ -324,8 +332,10 @@ static void frame_end(uint32_t f){
     // the game saved the run during this frame (on the road): if the host's pad for it says someone is waiting, every
     // copy stops here and the run is picked up again from that save with them in
     if(saved_now){saved_now=false;const bool r=(slot(f).pad[0].buttons&Regroup)!=0;
-        char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: the run was saved%s",f,r?" (someone is waiting to join)":"");log_line(t);
-        if(r){regroup(f);return;}}
+        // the game also saves when the last survivor dies (the run's end screen): nothing to pick back up from there
+        const int alive=((int(__cdecl*)(int,int))uintptr_t(0x4b4830))(-1,1); // _team_count_loc_ex(any place, alive only)
+        char t[140];snprintf(t,sizeof(t),"lockstep net: frame %u: the run was saved%s",f,!r?"":alive>0?" (someone is waiting to join)":" (no survivors left: no pick-up)");log_line(t);
+        if(r&&alive>0){regroup(f);return;}}
     if(ls_menu_pad(mine,f)){ // leave the run: tell everyone which frame we stop at, then go back to our own title
         send_window(true); // (our last pads for sure, before Leave)
         uint32_t at=sent_to+1;uint8_t m[8]={'L','S',Leave};memcpy(m+3,&at,4);m[7]=uint8_t(me);
@@ -453,7 +463,7 @@ static bool host_start(const char *folder,int slot){
 static void host_start_new(){
     count_players();int connected=__builtin_popcount(human_mask)-1;me=0;load_slot=SharedSlot;
     start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
-    memset(want_name,0,sizeof(want_name));
+    memset(want_name,0,sizeof(want_name));newcomers=0;
     send_customs();send_stats();
     uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
@@ -537,8 +547,33 @@ static void seats_frame(uint32_t f){
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d takes character %d (%s)",f,k+1,c,seat_slot(k)?"ok":"failed");log_line(t);
     }
 }
+// frame 2 of a run picked up after a regroup (every copy): a new player with no free teammate gets their own lobby
+// character, while the team has fewer survivors than players and room for one more
+static void recruit_newcomers(uint32_t f){
+    int team=vm_value("team-count"),want=0;for(int k=0;k<players&&k<4;k++)if((human_mask&(1u<<k))&&!gone(k,f))want++;
+    for(int k=1;k<players&&k<4;k++){
+        if(!(newcomers&(1u<<k))||gone(k,f)||team>=want||team>=4)continue;
+        // start-game1's recruit line, as a word (the script's if/then only works inside one). game-start.df's words are
+        // gone once a saved run has loaded, so dr-recruit-party-member comes along as our own copy
+        if(!((void*(__cdecl*)(void*,const char*))uintptr_t(0x4252c0))((void*)0xa3fb20,"dr-ls-recruit"))
+            eval_local(": dr-ls-recruit-member depth 2 - args( chara slot before )"
+                " <- chara character# 40 dr-party-action drop <- chara .recruit <- chara character# 41 dr-party-action drop"
+                " <- slot team_charid@ 0= if 4 for i 1- team_charid@ <- chara character# = if"
+                " 0 i 1- team_charid! <- chara character# <- slot team_charid! then next then"
+                " <- chara .specialtype@ 0= if <- chara .perk@ perk-find if <- chara .applyperk then"
+                " <- chara .trait@ trait-find if <- chara .applytrait then then"
+                " depth <- before - 0 max for drop next ;"
+                " : dr-ls-recruit dup 13 dr-party-action dup if #character swap dr-ls-recruit-member else 2drop then ;");
+        recruiting=true;char c[40];snprintf(c,sizeof(c),"%d dr-ls-recruit",k);eval_local(c);recruiting=false;
+        const int now=vm_value("team-count");
+        char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d joins with their own character (%s; team %d -> %d)",f,k+1,seats[k].character.name,team,now);log_line(t);
+        team=now;
+    }
+}
 static void frame_hook(uint32_t f){
-    frame_end(f);if(!over){seats_frame(f);ls_safe_step(f);}
+    frame_end(f);if(!over){seats_frame(f);ls_safe_step(f);if(f==2&&newcomers){recruit_newcomers(f);newcomers=0;}}
+    static const bool god=getenv("DRTC_LS_TEST_GOD")!=nullptr; // TEST ONLY (set on every copy): the team can't be hurt
+    if(god&&!over)eval_local("1 to dr-god ' dr-protect foreach-team-char");
     static const char *ts=getenv("DRTC_LS_TEST_SCRIPT"); // TEST ONLY: "frame[,frame...]:script" ("!NAME": that main event), run on every copy at that frame end
     bool at=false;if(ts&&strchr(ts,':'))for(const char *q=ts;q&&q<strchr(ts,':');q=strchr(q,','),q=q?q+1:nullptr)if(uint32_t(atoi(q))==f)at=true;
     if(at){char t[160];snprintf(t,sizeof(t),"test: frame %u: script",f);log_line(t);const char *s=strchr(ts,':')+1;
@@ -798,7 +833,10 @@ static void ls_net_tick(){
     }
     if(lsnet::regrouping&&hosting&&idle&&!lsnet::armed_start){ // the host, back at its title: the run again from its save
         lsnet::regrouping=false;
-        uint8_t m[3+sizeof(lsnet::want_name)]={'L','S',lsnet::Names};memcpy(m+3,lsnet::want_name,sizeof(lsnet::want_name));lsnet::send_to_guests(m,sizeof(m));
+        lsnet::newcomers=0;for(int k=1;k<4;k++)if(peers[k-1].connection&&peers[k-1].session.phase==drnet::Phase::Ready&&seats[k].id&&!lsnet::want_name[k][0])lsnet::newcomers|=uint8_t(1u<<k);
+        uint8_t m[lsnet::NamesBytes]={'L','S',lsnet::Names};memcpy(m+3,lsnet::want_name,sizeof(lsnet::want_name));m[3+sizeof(lsnet::want_name)]=lsnet::newcomers;
+        for(int k=1;k<4;k++)memcpy(m+4+sizeof(lsnet::want_name)+(k-1)*sizeof(drnet::Character),&seats[k].character,sizeof(drnet::Character));
+        lsnet::send_to_guests(m,sizeof(m));
         char t[200];snprintf(t,sizeof(t),"lockstep net: picking the run back up: survivors %s / %s / %s / %s",lsnet::want_name[0],lsnet::want_name[1],lsnet::want_name[2],lsnet::want_name[3]);log_line(t);
         if(!lsnet::host_start(save_dir,lsnet::SharedSlot)){lsnet::left_note="COULDN'T PICK THE RUN BACK UP (NO SAVE)";log_line("lockstep net: no save to pick the run back up from");}
     }

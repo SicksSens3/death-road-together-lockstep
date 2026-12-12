@@ -352,7 +352,7 @@ static int friend_page;
 static void party_number(void *vm){
     int op=FN(0x425560,int,void*)(vm);
     // a lockstep new run (start-game1): every copy recruits the lobby seats' characters, from the same seat list
-    if(lsnet::start_new&&(lsnet::loading||(lsnet::active&&!lsnet::over))&&(op==12||op==13||op==14||op==110)){
+    if((lsnet::start_new||lsnet::recruiting)&&(lsnet::loading||(lsnet::active&&!lsnet::over))&&(op==12||op==13||op==14||op==110)){
         int arg=FN(0x425560,int,void*)(vm),result=0;
         if(op==14)result=1;
         else if(op==110)result=is_bot(arg);
