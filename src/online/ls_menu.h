@@ -2,13 +2,26 @@
 // shared run on every copy, so Start (Esc/P) never goes into the shared game: it opens this overlay on our screen
 // only. The run keeps going for everyone (our survivor stands still: our pad is neutral while it's open). It is
 // drawn at the end of the game's own render pass (run_ui.h) and reads only our own controls, so nothing in it touches the simulation.
-// RESUME closes it; LEAVE THE RUN (press twice) tells everyone, who free our survivor at the same frame, and takes
-// us back to the title.
+// RESUME closes it; INVITE FRIENDS (the host) opens Steam's invite dialog over the run, and a friend who joins comes in
+// at the run's next stop on the road; LEAVE THE RUN (press twice) tells everyone, who free our survivor at the same
+// frame, and takes us back to the title.
 namespace lsmenu {
 namespace dice=eventvote::dice;
 static const bool bot=getenv("DRTC_LS_BOT")!=nullptr; // the test bots press Start at random: no menu for them
 static bool open,confirm;static int sel;static lockstep::Pad last;
-static const char *items[2]={"RESUME","LEAVE THE RUN"};
+static int count(){return hosting&&lobby_id?3:2;} // (the host's menu has INVITE FRIENDS)
+static const char *item(int i){return i==0?"RESUME":i==count()-1?"LEAVE THE RUN":"INVITE FRIENDS";}
+static bool leave_row(int i){return i==count()-1;}
+// the host's INVITE FRIENDS: Steam's invite dialog over the run (the host's friends it lists may join the lobby);
+// with the overlay off, our friend code on the clipboard instead
+static void invite(){
+    if(!hosting||!lobby_id)return;
+    if(p_SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog&&p_SteamAPI_ISteamUtils_IsOverlayEnabled&&p_SteamAPI_ISteamUtils_IsOverlayEnabled(utils)){
+        steam_dialog_lobby=lobby_id;p_SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(friends_api,lobby_id);
+        log_line("lockstep menu: Steam invite dialog opened");
+    }else if(invite_code::copy(false))lsnet::notice("FRIEND CODE COPIED - YOUR FRIEND PICKS JOIN WITH FRIEND CODE");
+    else lsnet::notice("COULDN'T COPY THE FRIEND CODE");
+}
 static uint32_t test_open,test_leave; // TEST ONLY: DRTC_LS_TEST_PAUSE=frame (open, close 300 frames later), DRTC_LS_TEST_LEAVE=frame
 
 static void text(const char *s,float cx,float y,float scale,float r,float g,float b,float a){
@@ -25,16 +38,17 @@ static void draw(){
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
     dice::rect(0,0,w,h,0,0,0,.45f);
-    const float pw=150*u,ph=70*u,px=std::round(w*.5f-pw*.5f),py=std::round(h*.5f-ph*.5f);
+    const int n=count();
+    const float pw=150*u,ph=(42+14*n)*u,px=std::round(w*.5f-pw*.5f),py=std::round(h*.5f-ph*.5f);
     dice::rect(px-u,py-u,pw+2*u,ph+2*u,.85f,.8f,.7f,1);
     dice::rect(px,py,pw,ph,.08f,.07f,.07f,.95f);
     const float cx=w*.5f;
     text("PAUSED",cx,py+6*u,u,1,.85f,.3f,1);
-    text("(just you: the run goes on)",cx,py+17*u,u,.6f,.6f,.6f,1);
-    for(int i=0;i<2;i++){
-        const char *s=i==1&&confirm?"PRESS AGAIN TO LEAVE":items[i];
+    text("(just you - the run goes on)",cx,py+17*u,u,.6f,.6f,.6f,1);
+    for(int i=0;i<n;i++){
+        const char *s=leave_row(i)&&confirm?"PRESS AGAIN TO LEAVE":item(i);
         bool on=sel==i;float y=py+(33+i*14)*u;
-        if(on)dice::rect(px+8*u,y-2*u,pw-16*u,12*u,i==1&&confirm?.45f:.25f,.12f,.1f,1);
+        if(on)dice::rect(px+8*u,y-2*u,pw-16*u,12*u,leave_row(i)&&confirm?.45f:.25f,.12f,.1f,1);
         text(s,cx,y,u,on?1.f:.65f,on?1.f:.65f,on?1.f:.65f,1);
     }
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
@@ -43,8 +57,9 @@ static void draw(){
 static int row_at_mouse(){
     const auto &m=lsvote::ptr;if(!m.in)return -1;
     const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
-    const float pw=150*u,ph=70*u,px=std::round(w*.5f-pw*.5f),py=std::round(h*.5f-ph*.5f);
-    for(int i=0;i<2;i++){float y=py+(33+i*14)*u;if(m.x>=px+8*u&&m.x<px+pw-8*u&&m.y>=y-2*u&&m.y<y+10*u)return i;}
+    const int n=count();
+    const float pw=150*u,ph=(42+14*n)*u,px=std::round(w*.5f-pw*.5f),py=std::round(h*.5f-ph*.5f);
+    for(int i=0;i<n;i++){float y=py+(33+i*14)*u;if(m.x>=px+8*u&&m.x<px+pw-8*u&&m.y>=y-2*u&&m.y<y+10*u)return i;}
     return -1;
 }
 static bool pressed(const lockstep::Pad &now,uint32_t bit){return (now.buttons&bit)&&!(last.buttons&bit);}
@@ -64,12 +79,14 @@ static int pad(lockstep::Pad &mine,uint32_t f){
     if(!open){
         if(!bot&&pressed(now,1u<<6)){open=true;sel=0;confirm=false;now.buttons|=1u<<0;} // (A held from Start doesn't pick)
     }else if(!bot){
-        int d=dir(now);if(d&&d!=dir(last)){sel=(sel+d+2)%2;confirm=false;}
+        const int n=count();if(sel>=n)sel=n-1;
+        int d=dir(now);if(d&&d!=dir(last)){sel=(sel+d+n)%n;confirm=false;}
         int row=row_at_mouse();bool click=row>=0&&lsvote::ptr.click;
         if(row>=0&&row!=sel&&(lsvote::ptr.moved||click)){sel=row;confirm=false;}
         if(pressed(now,1u<<6)||pressed(now,1u<<1))open=false;
         else if(pressed(now,1u<<0)||pressed(now,1u<<2)||click){
             if(sel==0)open=false;
+            else if(!leave_row(sel)){open=false;invite();}
             else if(confirm)result=1;
             else confirm=true;
         }
@@ -257,7 +274,7 @@ static void ls_wait_draw_impl(int k){
     eventvote::dice::rect(0,0,w,h,0,0,0,.55f);
     char s[64];if(k>=0)snprintf(s,sizeof(s),"WAITING FOR PLAYER %d...",k+1);else snprintf(s,sizeof(s),"WAITING FOR THE OTHERS...");
     lsmenu::text(s,w*.5f,h*.5f-10*u,u*1.5f,1,.85f,.3f,1);
-    lsmenu::text(k==0||!hosting?"(the host's connection is slow or lost)":"(their connection is slow or lost: if it doesn't come back, the run goes on without them)",w*.5f,h*.5f+8*u,u*.7f,1,1,1,.85f);
+    lsmenu::text(k==0||!hosting?"(the host's connection is slow or lost)":"(their connection is slow or lost - if it doesn't come back, the run goes on without them)",w*.5f,h*.5f+8*u,u*.7f,1,1,1,.85f);
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
     lockstep::real_swap_window(lockstep::game_window);lockstep::skip_next_swap=true;
     char t[80];snprintf(t,sizeof(t),"lockstep net: frame %u: showing \"waiting for player %d\"",lockstep::clock_state.frame,k+1);log_line(t);

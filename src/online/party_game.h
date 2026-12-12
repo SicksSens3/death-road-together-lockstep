@@ -850,9 +850,16 @@ static void party_frame(){
     }
     if(auto b=title_control((void*)ready_up)){
         int k=hosting?0:lsnet::my_seat();
-        *(const char**)(b+0xc8)=k>=0&&(lsnet::ready_mask&(1u<<k))?"READY!":"READY UP";
-        b[0xbe]=hosting&&lsnet::mode<0; // (the host picks the mode first)
+        // (a guest who came in while the others are on a run joins at its next stop by itself: nothing to ready up for)
+        const bool joining=!hosting&&lsnet::host_in_run;
+        *(const char**)(b+0xc8)=joining?"JOINING SOON":k>=0&&(lsnet::ready_mask&(1u<<k))?"READY!":"READY UP";
+        b[0xbe]=joining||(hosting&&lsnet::mode<0); // (the host picks the mode first)
     }
-    if(auto b=title_control((void*)toggle))*(const char**)(b+0xc8)=guest_on_road?"ROAD ROSTER":lobby_id&&!hosting?(ls_online?(lsnet::my_seat()>0&&(lsnet::ready_mask&(1u<<lsnet::my_seat()))?"READY!":"READY UP"):"GUEST"):open_lobby?"OPEN LOBBY: ON":"OPEN LOBBY: OFF";
+    if(auto b=title_control((void*)toggle)){
+        // (a guest who came in while the others are on a run joins at its next stop by itself: nothing to ready up for)
+        const bool joining=!guest_on_road&&ls_online&&lobby_id&&!hosting&&lsnet::host_in_run;
+        *(const char**)(b+0xc8)=guest_on_road?"ROAD ROSTER":joining?"JOINING SOON":lobby_id&&!hosting?(ls_online?(lsnet::my_seat()>0&&(lsnet::ready_mask&(1u<<lsnet::my_seat()))?"READY!":"READY UP"):"GUEST"):open_lobby?"OPEN LOBBY: ON":"OPEN LOBBY: OFF";
+        b[0xbe]=joining;
+    }
 }
 

@@ -611,7 +611,7 @@ static void ensure_lobby_wrap(){
 }
 static int my_seat(){for(int i=0;i<4;i++)if(seats[i].id==self_id)return i;return -1;}
 static void toggle_ready(){ // a guest's READY UP button
-    int k=my_seat();if(hosting||!lobby_id||active||k<1||!peers[0].connection)return;
+    int k=my_seat();if(hosting||!lobby_id||active||host_in_run||k<1||!peers[0].connection)return;
     bool on=!(ready_mask&(1u<<k));uint8_t m[4]={'L','S',ReadyUp,uint8_t(on)};send_raw(peers[0],m,4);
     if(on)ready_mask|=uint8_t(1u<<k);else ready_mask&=uint8_t(~(1u<<k));
     log_line(on?"lockstep lobby: ready":"lockstep lobby: not ready");
