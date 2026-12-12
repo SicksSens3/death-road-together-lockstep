@@ -12,10 +12,13 @@
 // their keys, their mouse buttons or their controller's buttons) goes into the pad as the default controller button
 // for that command. Sticks and the buttons their bindings don't use pass through as they are. When the run is over
 // the player's own table goes back; the options save writes their own table, never the run's.
+namespace lsnet{static bool run_fast_text;static bool own_fast_text();} // (the Fast Text the run uses: ls_net.h)
 namespace lsinput {
 constexpr uintptr_t Table=0xa103d0;constexpr unsigned Stride=0x1b4,Cmds=13,Bytes=4*Stride;
 struct Bind{int32_t mode,key;};
 static uint8_t own[Bytes],run[Bytes];static uint32_t own_a4;static bool swapped;
+constexpr uintptr_t FastText=0xa10398; // _settings+0x18 (the options' Fast Text): the host's in a run, see lsnet::run_fast_text
+static int32_t own_fast;
 static const Bind &bind(const uint8_t *t,int p,int c,int s){return *(const Bind*)(t+p*Stride+c*32+s*8);}
 static void dump(const char *what,const uint8_t *t){
     for(int p=0;p<4;p++){
@@ -38,6 +41,8 @@ static void enter(){
     memcpy(own,(void*)Table,Bytes);own_a4=*(volatile uint32_t*)0xa103a4;
     if(!getenv("DRTC_TEST_OLD_BINDS"))((void(__cdecl*)())uintptr_t(0x478510))(); // _main_controls_setup_default_mappings (TEST ONLY switch: the old way, each PC's own table)
     memcpy(run,(void*)Table,Bytes);swapped=true;
+    own_fast=*(volatile int32_t*)FastText;*(volatile int32_t*)FastText=lsnet::run_fast_text?1:0;
+    if((own_fast!=0)!=lsnet::run_fast_text){char m[96];snprintf(m,sizeof(m),"lockstep input: Fast Text %s for the run (the host's; this PC's is %s)",lsnet::run_fast_text?"on":"off",own_fast?"on":"off");log_line(m);}
     memset((void*)uintptr_t(0x951ec0),0,0x69); // (keys held before the sync: the game's key states, all up)
     if(getenv("DRTC_TEST_BINDS")){ // TEST ONLY: which keys the game's key ids are
         static auto from_sc=lockstep::sdl_fn<int32_t(__cdecl*)(int)>("SDL_GetKeyFromScancode");
@@ -51,7 +56,7 @@ static void enter(){
 }
 static void leave(){
     if(!swapped)return;swapped=false;
-    memcpy((void*)Table,own,Bytes);*(volatile uint32_t*)0xa103a4=own_a4;
+    memcpy((void*)Table,own,Bytes);*(volatile uint32_t*)0xa103a4=own_a4;*(volatile int32_t*)FastText=own_fast;
     log_line("lockstep input: own controls back");
 }
 // the options save writes the image of 0xa10380 (0x724 bytes) with _file_write (0x4035e0, called at 0x474f9f): in
@@ -60,7 +65,7 @@ static uint32_t __cdecl save_write(void *file,const void *data,uint32_t n){
     auto write=(uint32_t(__cdecl*)(void*,const void*,uint32_t))uintptr_t(0x4035e0);
     if(!swapped||data!=(void*)uintptr_t(0xa10380)||n!=0x724)return write(file,data,n);
     static uint8_t image[0x724];memcpy(image,data,n);memcpy(image+(Table-0xa10380),own,Bytes);
-    *(uint32_t*)(image+0xa103a4-0xa10380)=own_a4;
+    *(uint32_t*)(image+0xa103a4-0xa10380)=own_a4;*(int32_t*)(image+FastText-0xa10380)=own_fast;
     return write(file,image,n);
 }
 static bool install(){
@@ -154,3 +159,4 @@ static void test_save(uint32_t f){
 }
 }
 static void ls_input_enter(){lsinput::enter();}
+bool lsnet::own_fast_text(){return *(volatile int32_t*)lsinput::FastText!=0;} // (the host's own, before GO)

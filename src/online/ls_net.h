@@ -107,6 +107,10 @@ static char want_name[4][40]; // after a regroup: the survivor each seat takes (
 static uint8_t newcomers;static bool recruiting;
 constexpr size_t NamesBytes=3+sizeof(want_name)+1+3*sizeof(drnet::Character);
 static uint64_t run_id[4]; // host: the Steam id in each seat this run
+// the options' Fast Text (_settings+0x18, per PC) sets how fast an event's text types out (10 letters a frame or 1):
+// a PC whose text was still typing took the same A press as "finish the text" where another took it as "next page".
+// A shared run uses the host's (GO carries it; lsinput swaps it in at the sync and gives each PC its own back).
+// run_fast_text and own_fast_text(): ls_input.h (included first)
 static struct Played{uint64_t id;char name[40];}played[8]; // host: who played which survivor (by name), this lobby
 static void notice(const char *s){snprintf(toast,sizeof(toast),"%s",s);toast_until=GetTickCount64()+6000;}
 
@@ -215,7 +219,8 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(off==0)stats_have=false;
         memcpy(stats_buf+off,b+12,n-12);stats_len=total;if(off+(n-12)==total)stats_have=true;break;}
     case Go:{
-        if(hosting||n!=8)return;
+        if(hosting||n!=9)return;
+        run_fast_text=b[8]!=0;
         players=b[3];human_mask=b[7]?b[7]:uint8_t((1u<<players)-1);for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
         start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;start_delay=b[6]>=1&&b[6]<=MaxDelay?b[6]:Delay;
         char t[120];snprintf(t,sizeof(t),"lockstep net: GO from the host (%s): %d players, I'm player %d",start_new?"new run":"saved run",players,me+1);log_line(t);
@@ -453,7 +458,8 @@ static bool host_start(const char *folder,int slot){
         }
     }
     send_customs();send_stats();
-    start_delay=want_delay(players);uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),human_mask};send_to_guests(go,8);
+    start_delay=want_delay(players);run_fast_text=own_fast_text();
+    uint8_t go[9]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),human_mask,uint8_t(run_fast_text)};send_to_guests(go,9);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent the run (%u+%u bytes) and GO to %d guests",save_len[0],save_len[1],connected);log_line(t);
     armed_start=true;start_new=false;return true;
 }
@@ -465,7 +471,8 @@ static void host_start_new(){
     start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
     memset(want_name,0,sizeof(want_name));newcomers=0;
     send_customs();send_stats();
-    uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),human_mask};send_to_guests(go,8);
+    run_fast_text=own_fast_text();
+    uint8_t go[9]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),human_mask,uint8_t(run_fast_text)};send_to_guests(go,9);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
     armed_start=true;start_new=true;
 }

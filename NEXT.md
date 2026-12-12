@@ -1,5 +1,22 @@
 # Where we left off
 
+**2026-12-12 (later), still unreleased, branch sicks/lockstep-v2.** Stopped here on the owner's request.
+- Late joiner's own survivor works (9ed4c0e: team 2 -> 3 in the bench). Pause menu INVITE FRIENDS (host), JOINING SOON
+  for a late joiner, a guest's INVITE FRIENDS is a greyed HOST INVITES (it was a dead end), no upgrade warning/merge
+  on joining in lockstep (the run uses the host's unlocks anyway; README says so), lobby lines on dark pills, overlay
+  text centred for real (the runtime's glyph plotter draws ~8/9 of _glyphs_w; text is centred on its y), README
+  steps and pictures redone.
+- Fast Text (_settings+0x18 = 0xa10398, per PC): typing went 10 letters a frame or 1, so the same A press finished
+  the text on one PC and turned the page on another. Now the run uses the host's (GO is 9 bytes, byte 8), swapped in
+  by lsinput::enter at the sync, own value back at leave, an options save in a run writes the player's own.
+  Checked only that a 2-copy run still starts and stays in sync; NOT yet tested with different Fast Text per PC
+  (next: set 0xa10398 differently on two copies, e.g. a DRTC_TEST_ switch, run events with MORE pages, 0 splits).
+- Checked fine: game over -> both back in the lobby, mode kept; a minimized guest keeps the run at 60 fps
+  (DRTC_TEST_MINIMIZE); 3-player bad-network bench (50 ms, 40 ms jitter, 5% loss) 0 splits. Its low fps was this PC
+  being busy (the owner was playing CS2), not the net code: a no-lag control was just as slow.
+- Ideas not done: host migration (comparable co-op games end the run when the host leaves), separate rooms (owner's
+  call), mouse aim (not in the base game either).
+
 **2026-12-12: after v0.6.11 (not released; branch sicks/lockstep-v2 up to 46b65f3).** Release notes must mention the
 data fix below (the shared run used to overwrite every player's own third save slot).
 - Menus (03c0e72): the game's hover highlight and hand follow this PC's mouse (_cursor_timeout 0x4d1340, _mouse_state
