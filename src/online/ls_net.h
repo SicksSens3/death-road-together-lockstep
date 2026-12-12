@@ -264,7 +264,11 @@ static void tune_delay(uint32_t f){
 static void frame_end(uint32_t f){
     // (after the run: this copy's own controller only, as before lockstep; its keyboard and mouse are events again)
     {static const bool no_pass=getenv("DRTC_LS_NO_PASS")!=nullptr;lockstep::pass_local=over&&!no_pass;} // (TEST ONLY switch)
-    lockstep::Pad mine=over?lockstep::local_pad(false):use_bot?bot.step():lockstep::local_pad(true);
+    lockstep::Pad mine=over?lockstep::local_pad(false):use_bot&&!lsinput::test_keys(f)?bot.step():lsinput::pad(); // (ls_input.h: this player's own bindings)
+    if(static const bool tk=getenv("DRTC_TEST_KEYS")!=nullptr;tk&&!over&&me>=0&&f%30==0){ // TEST ONLY: what the keys made, and where we are
+        auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*me);float x=0,y=0;if(t){memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);}
+        char m[160];snprintf(m,sizeof(m),"test: keys f %u pad %d %d b %x at %.1f %.1f",f,mine.axes[0],mine.axes[1],mine.buttons&0x1fffff,x,y);log_line(m);}
+    lsinput::test_save(f); // (TEST ONLY switch inside)
     if(over){ // after the run: everyone is in their own menus, so nothing more to share or compare
         lockstep::set_pad(0,mine,lockstep::virtual_ms());for(int k=1;k<4;k++)lockstep::set_pad(k,lockstep::Pad{},lockstep::virtual_ms());
         return;
@@ -629,6 +633,7 @@ static void ls_net_tick(){
     {static bool checked;if(!checked&&at_title()){checked=true;recover_own_stats();}}
     if(stats_swapped&&at_title()&&!lsnet::loading&&!lsnet::armed_start&&(!lsnet::active||lsnet::over))restore_stats();
     if(cust_swapped&&(lsnet::over||(!lsnet::active&&!lsnet::loading&&!lsnet::armed_start)))restore_customs();
+    if(lsinput::swapped&&(lsnet::over||!lockstep::clock_state.active))lsinput::leave(); // (the run is over: own controls)
     static const char *at=getenv("DRTC_LS_NET_START");static uint64_t first;static bool sent;
     if(at&&hosting&&lobby_id&&!sent){
         uint64_t now=GetTickCount64();if(!first)first=now;

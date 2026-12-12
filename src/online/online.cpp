@@ -359,6 +359,7 @@ static void ls_experiment_frame(uint32_t frame){
 // redirect is made again after each rebuild: bind_online_vm calls ls_bind_sync.)
 static bool ls_sync_armed,ls_sync_new; // ls_sync_new: the sync goes in the new-session handler (a new run), not the load
 static bool ls_net_loading();static void ls_net_frame_hook(uint32_t);static void ls_net_begin();
+static void ls_input_enter(); // ls_input.h
 static void ls_sync_native(void *){
     if(!ls_sync_armed)return;
     ls_sync_armed=false;
@@ -367,6 +368,7 @@ static void ls_sync_native(void *){
     lockstep::frame_end_hook=ls_net_loading()?ls_net_frame_hook:ls_experiment_frame;
     lockstep::start_clock(1700000000,12345,0x5eed); // (the host's values, once they come over the network)
     dr_mouse_lockstep();
+    ls_input_enter();
     ls_rng_trace_start();
     lockstep::event_trace=ls_event_trace;
     if(ls_net_loading())ls_net_begin();
@@ -1020,6 +1022,7 @@ static void enforce_console_preference();
 static void enforce_console_preference();
 static void enforce_console_preference();
 #include "dmath.h" // the same trig on every CPU (lockstep)
+#include "ls_input.h" // lockstep: the same controls table on every copy, each player's own bindings into their pad
 #include "ls_net.h"
 extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
     if(!started||GetCurrentThreadId()!=main_thread)return;
@@ -1427,6 +1430,7 @@ extern "C" __declspec(dllexport) int __cdecl dr_online_start(const char *game,co
     clear_party();if(available&&game_mode)register_invites();
     if(game_mode)update::begin();
     if(game_mode)log_line(lockstep::install_clock()?"lockstep: clock hooks in":"lockstep: clock hooks FAILED");
+    if(game_mode)lsinput::install();
     if(game_mode)log_line(dmath::install()?"lockstep: deterministic maths in (sin, sinf, atan2, pow)":"lockstep: deterministic maths FAILED");
     if(game_mode){lockstep::ui_key=[](uint8_t *e){return dr_online_key(e);};log_line(lockstep::install_pads()?"lockstep: controller hooks in":"lockstep: controller hooks FAILED");}
     if(game_mode)ls_log_thunks("dr_online_start");
