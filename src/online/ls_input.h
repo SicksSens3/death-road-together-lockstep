@@ -85,13 +85,13 @@ static void map_keys(){
         key_of[sc]=a<0x69?uint8_t(a):0;
     }
 }
-// a stick from this player's deadzone to the run's (the default): the same push moves the same amount for them
-static void rescale(int16_t &ax,int16_t &ay,float own_dz,float run_dz){
-    float x=ax/32767.f,y=ay/32767.f,m=std::sqrt(x*x+y*y);
-    if(own_dz==run_dz||m<=0)return;
-    if(m<own_dz){ax=ay=0;return;}
-    float k=(run_dz+(std::min(m,1.f)-own_dz)*(1-run_dz)/(1-own_dz))/m;
-    ax=int16_t(std::clamp(x*k,-1.f,1.f)*32767);ay=int16_t(std::clamp(y*k,-1.f,1.f)*32767);
+// a stick axis from this player's deadzone to the run's (the game's deadzone is per axis, _controls_joy_dir
+// 0x430e00): below theirs is nothing, the rest spreads over the run's live range
+static void rescale(int16_t &v,float own_dz,float run_dz){
+    float a=std::fabs(v/32767.f);if(own_dz==run_dz||a<=0)return;
+    if(a<own_dz){v=0;return;}
+    float b=std::min(1.f,run_dz+(std::min(a,1.f)-own_dz)*(1-run_dz)/(1-own_dz));
+    v=int16_t((v<0?-b:b)*32767);
 }
 // TEST ONLY: DRTC_TEST_KEYS="from-to:sc+sc,...": these keys (SDL scancodes) held from frame `from` to `to` (this
 // copy's pad comes from them then, a test bot or not)
@@ -126,7 +126,7 @@ static lockstep::Pad pad(){
     for(int c=Attack;c<=Swap;c++)if(cmd[c])out.buttons|=1u<<run_button(c);
     // the stick: this player's deadzone -> the run's
     const float own_dz=*(const int32_t*)(own+0x1b0)/100.f,run_dz=*(const int32_t*)(run+0x1b0)/100.f;
-    if(own_dz>0&&own_dz<1&&run_dz>0&&run_dz<1){rescale(out.axes[0],out.axes[1],own_dz,run_dz);rescale(out.axes[2],out.axes[3],own_dz,run_dz);}
+    if(own_dz>0&&own_dz<1&&run_dz>0&&run_dz<1)for(int a=0;a<4;a++)rescale(out.axes[a],own_dz,run_dz);
     // keys the player's bindings don't use keep this mod's extra layout: WASD move; J attack, K/E use, L/Q swap;
     // Esc/P Start (the pause menu), Tab Back, 1/2 the shoulders; Enter confirms; Space confirms in menus (as in the
     // game, where Space and Enter answer any menu; on foot Space is the join key, which a run doesn't use)
