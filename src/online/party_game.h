@@ -618,7 +618,7 @@ static int card(void *button,int event){
 }
 static void leave_lobby(){if(lobby_id&&!pending_call)leave(true);}
 static void open_extra(){eval_local("dr-extra");}
-static void invite(){if(guest_on_road&&!hosting){road_pause_key();return;}command=3;}
+static void invite(){if(guest_on_road&&!hosting){road_pause_key();return;}if(lobby_id&&!hosting)return;command=3;}
 static void ready_up(){ // READY UP (everyone in a lockstep lobby; the host after picking the mode)
     if(!ls_online||!lobby_id||party_active||lsnet::active||lsnet::loading)return;
     if(!hosting){lsnet::toggle_ready();return;}
@@ -846,7 +846,8 @@ static void party_frame(){
         if(guest_on_road&&!hosting){
             *(const char**)(b+0xc8)=road_state==RoadPaused?"RESUME ROAD":"PAUSE ROAD";
             b[0xbe]=road_state==RoadUnavailable;
-        }else{*(const char**)(b+0xc8)="INVITE FRIENDS";b[0xbe]=0;}
+        }else{ // (only the host can let someone in: a guest's pick from the friend list would do nothing)
+            const bool guest=lobby_id&&!hosting;*(const char**)(b+0xc8)=guest?"HOST INVITES":"INVITE FRIENDS";b[0xbe]=guest;}
     }
     if(auto b=title_control((void*)ready_up)){
         int k=hosting?0:lsnet::my_seat();
