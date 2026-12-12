@@ -286,6 +286,22 @@ static void ls_lobby_draw(){
     const int me=hosting?0:lsnet::my_seat();
     int n=1,ready=mask&1;for(int k=1;k<4;k++)if(seats[k].id){n++;if(mask&(1u<<k))ready++;} // (the players; bots are always ready)
     const bool mine=me>=0&&(mask&(1u<<me));
+    if(lsnet::regrouping){ // (ls_net.h regroup: the run stopped at a road save to let someone in; it loads again in a moment)
+        eventvote::load_paint();eventvote::dice::solid=eventvote::particles+63;
+        eventvote::dice::rect(0,0,w,h,0,0,0,.9f);
+        lsmenu::text("SOMEONE IS JOINING THE RUN",w*.5f,h*.5f-12*u,u*1.5f,1,.85f,.3f,1);
+        lsmenu::text("PICKING IT BACK UP FROM THE ROAD - ONE MOMENT",w*.5f,h*.5f+6*u,u*.8f,1,1,1,.85f);
+        memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();return;
+    }
+    if(!hosting&&ls_reconnect_from){
+        lsmenu::text("RECONNECTING TO THE HOST...",w*.5f,h*.36f,u,1,.85f,.3f,1);
+        memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();return;
+    }
+    if(!hosting&&lsnet::host_in_run){ // (we came in while the others are on a run)
+        lsmenu::text("THE RUN IS ALREADY ON - YOU JOIN AT ITS NEXT STOP ON THE ROAD",w*.5f,h*.36f,u,1,.85f,.3f,1);
+        lsmenu::text("(stay here - it starts by itself)",w*.5f,h*.36f+14*u,u*.8f,.7f,.7f,.7f,1);
+        memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();return;
+    }
     if(lsnet::count_left){snprintf(line,sizeof(line),"STARTING IN %u",lsnet::count_left);r=1;g=.85f;bl=.3f;scale=u*2;}
     else if(lsnet::mode<0)snprintf(line,sizeof(line),hosting?"PICK GAME MODE, THEN READY UP":lsnet::host_choosing?"THE HOST IS PICKING THE GAME MODE":"WAITING FOR THE HOST TO PICK THE GAME MODE");
     else if(!mine)snprintf(line,sizeof(line),"READY %d/%d  -  PRESS READY UP WHEN YOU'RE SET",ready,n);

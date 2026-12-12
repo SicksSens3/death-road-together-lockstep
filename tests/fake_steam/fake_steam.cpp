@@ -251,6 +251,7 @@ bool fake_GetAPICallResult(void *self_, SteamAPICall_t call, void *out, int size
     results.erase(call);
     return ok;
 }
+static uint64_t fake_env_u64(const char *name){const char *v=getenv(name);return v?strtoull(v,nullptr,10):0;}
 static void *invite_callback;
 void fake_RegisterCallback(void *callback, int id) {
     real<void (*)(void *, int)>("SteamAPI_RegisterCallback")(callback, id);
@@ -269,8 +270,10 @@ void fake_RunCallbacks() {
         Lock lock; auto *s = shared();
         s->seen[tester()] = GetTickCount64();
         static uint32_t handled;
+        // DRTC_FAKE_INVITE_AFTER_MS: this tester takes invites only that long after its first callback run (joining late)
+        static const uint64_t t0 = GetTickCount64(), after = fake_env_u64("DRTC_FAKE_INVITE_AFTER_MS");
         auto &inv = s->invites[tester()];
-        if (inv.seq != handled) { handled = inv.seq; lobby = inv.lobby; from = inv.from; }
+        if (inv.seq != handled && GetTickCount64() - t0 >= after) { handled = inv.seq; lobby = inv.lobby; from = inv.from; }
     }
     if (lobby && invite_callback) {
         GameLobbyJoinRequested_t e{}; e.m_steamIDLobby = CSteamID(lobby); e.m_steamIDFriend = CSteamID(from);

@@ -21,7 +21,7 @@ namespace lsnet {
 constexpr uint32_t Delay=3,MaxDelay=15,Window=24;
 static uint32_t delay=Delay,sent_to,applied;
 static uint32_t start_delay; // the delay a run starts with (GO carries it, so every copy starts the same) // sent_to: the last frame our pad is in; applied: the last frame applied
-enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20,StatsChunk=21}; // (11-15: ls_sync.h)
+enum Op:uint8_t{Input=1,SaveChunk=2,Go=3,Hash=4,Leave=5,Ping=6,Pong=7,SetDelay=8,ReadyUp=9,LobbyState=10,CustChunk=20,StatsChunk=21,JoinWait=22,Names=23}; // (11-15: ls_sync.h)
 // the lobby before a shared run: bit k of ready_mask = seat k is ready (bit 0: the host pressed START); count_left:
 // the countdown's seconds on screen (0: none). The host owns both and sends them to everyone (LobbyState).
 static uint8_t ready_mask,count_left;static uint64_t count_from;
@@ -94,6 +94,17 @@ static char toast[96];static uint64_t toast_until;
 static void say(int k,bool lost){snprintf(toast,sizeof(toast),lost?"PLAYER %d LOST CONNECTION - THEIR SURVIVOR STAYS WITH THE TEAM":"PLAYER %d LEFT - THEIR SURVIVOR STAYS WITH THE TEAM",k+1);toast_until=GetTickCount64()+6000;}
 static const char *left_note; // why this copy's run ended, for its title screen (null: it ended normally)
 static bool gone(int k,uint32_t f){return left_at[k]&&f>=left_at[k];}
+// Joining a run that's on, or coming back after a drop: that player waits at their title (sending JoinWait). The game
+// saves the run only on the road, between stops; at the next such save every copy stops on that same frame (the save
+// happens in the shared simulation, and the host's Regroup bit is on its pad for that frame), and everyone, the new
+// player too, loads the host's save of it, as at the start of a saved run. Each player gets their survivor back
+// (want_name, sent by the host before GO); a new player takes a free teammate, or watches until one joins the team.
+constexpr uint32_t Regroup=1u<<22; // on the host's pad: someone is waiting to join (never a game button)
+static bool regrouping,saved_now,host_in_run,regroup_seen;static uint64_t regroup_from,wait_seen[4];
+static char want_name[4][40]; // after a regroup: the survivor each seat takes ("" none)
+static uint64_t run_id[4]; // host: the Steam id in each seat this run
+static struct Played{uint64_t id;char name[40];}played[8]; // host: who played which survivor (by name), this lobby
+static void notice(const char *s){snprintf(toast,sizeof(toast),"%s",s);toast_until=GetTickCount64()+6000;}
 
 static Slot &slot(uint32_t f){Slot &s=ring[f&255];if(s.frame!=f){s=Slot{};s.frame=f;}return s;}
 static void send_raw(Peer &p,const uint8_t *data,size_t n,bool reliable=true){
@@ -204,7 +215,8 @@ static void receive(int from,const uint8_t *b,size_t n){
         players=b[3];human_mask=b[7]?b[7]:uint8_t((1u<<players)-1);for(int i=0;i<4;i++)if(seats[i].id==self_id)me=i;load_slot=SharedSlot;
         start_new=b[4]==1;mode=b[5]<Modes?int(b[5]):0;start_delay=b[6]>=1&&b[6]<=MaxDelay?b[6]:Delay;
         char t[120];snprintf(t,sizeof(t),"lockstep net: GO from the host (%s): %d players, I'm player %d",start_new?"new run":"saved run",players,me+1);log_line(t);
-        if(start_new){armed_start=true;break;}
+        host_in_run=false;
+        if(start_new){memset(want_name,0,sizeof(want_name));armed_start=true;break;}
         for(int file=0;file<2;file++){
             char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\%d.%s",save_dir,SharedSlot,file?"slot":"save");
             if(FILE *f=fopen(path,"wb")){fwrite(save_buf[file],1,save_len[file],f);fclose(f);}
@@ -219,7 +231,7 @@ static void receive(int from,const uint8_t *b,size_t n){
         if(k==0){ // the host left: nobody relays the pads any more, so the shared run ends here
             over=true;quit_to_title=true;left_note="THE HOST LEFT: THE RUN ENDED";log_line("lockstep net: the host left; shared session ended");
         }else if(k==me&&!hosting){ // the host stopped hearing from us and went on without us
-            over=true;quit_to_title=true;left_note="YOUR CONNECTION DROPPED: THE OTHERS WENT ON WITHOUT YOU";log_line("lockstep net: the host dropped this copy from the run");
+            over=true;quit_to_title=true;left_note="YOUR CONNECTION DROPPED - THE OTHERS WENT ON: YOU REJOIN AT THEIR NEXT STOP";log_line("lockstep net: the host dropped this copy from the run");
         }else{left_at[k]=f;say(k,n==9&&b[8]==1);}
         break;}
     case ReadyUp:{ // guest -> host: READY UP pressed (b[3]: 1 ready, 0 not)
@@ -227,7 +239,13 @@ static void receive(int from,const uint8_t *b,size_t n){
         uint8_t bit=uint8_t(2u<<from);if(b[3])ready_mask|=bit;else ready_mask&=uint8_t(~bit);break;}
     case LobbyState:{
         if(hosting||n!=7||active||b[4]>5)return;
-        ready_mask=b[3];count_left=b[4];mode=b[5]<Modes?int(b[5]):-1;host_choosing=b[6]&1;break;}
+        ready_mask=b[3];count_left=b[4];mode=b[5]<Modes?int(b[5]):-1;host_choosing=b[6]&1;host_in_run=(b[6]&2)!=0;break;}
+    case JoinWait:{ // guest -> host: at the title, free to load a run (someone late, or back after a drop or a regroup)
+        if(!hosting||n!=3||from<0||from>2)return;
+        wait_seen[from+1]=GetTickCount64();break;}
+    case Names:{ // host -> guests, before GO after a regroup: the survivor each seat takes
+        if(hosting||n!=3+sizeof(want_name))return;
+        memcpy(want_name,b+3,sizeof(want_name));for(auto &w:want_name)w[39]=0;break;}
     case Hash:{
         if(!hosting||n!=15||from<0||from>2)return;
         uint32_t f;uint64_t h;memcpy(&f,b+3,4);memcpy(&h,b+7,8);
@@ -273,6 +291,7 @@ static void tune_delay(uint32_t f){
 // has the same pads for them up to that frame, and none from it on. Their survivor rejoins the team (as when
 // someone leaves from the pause menu).
 constexpr uint64_t Patience=20000;
+static void regroup(uint32_t f);static int waiting_seat();static void remember(int k);static void join_prompt(bool show);
 static void (*ls_wait_draw)(int k); // ls_menu.h: "waiting for player k+1" over this frame, shown at once
 static void drop(int k,uint32_t at,const char *why){ // host
     if(k<1||k>3||left_at[k])return;
@@ -302,6 +321,11 @@ static void frame_end(uint32_t f){
         lockstep::set_pad(0,mine,lockstep::virtual_ms());for(int k=1;k<4;k++)lockstep::set_pad(k,lockstep::Pad{},lockstep::virtual_ms());
         return;
     }
+    // the game saved the run during this frame (on the road): if the host's pad for it says someone is waiting, every
+    // copy stops here and the run is picked up again from that save with them in
+    if(saved_now){saved_now=false;const bool r=(slot(f).pad[0].buttons&Regroup)!=0;
+        char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: the run was saved%s",f,r?" (someone is waiting to join)":"");log_line(t);
+        if(r){regroup(f);return;}}
     if(ls_menu_pad(mine,f)){ // leave the run: tell everyone which frame we stop at, then go back to our own title
         send_window(true); // (our last pads for sure, before Leave)
         uint32_t at=sent_to+1;uint8_t m[8]={'L','S',Leave};memcpy(m+3,&at,4);m[7]=uint8_t(me);
@@ -312,6 +336,8 @@ static void frame_end(uint32_t f){
     }
     ls_vote_mouse(mine,use_bot); // (the pointer over a vote choice: into our pad, so every copy sees it)
     if(hosting)tune_delay(f);
+    if(hosting){const int w=waiting_seat();static int was=-1;if(w!=was){was=w;char t[120];snprintf(t,sizeof(t),w>0?"lockstep net: frame %u: player %d is waiting to join":"lockstep net: frame %u: nobody waiting to join",f,w+1);log_line(t);}
+        if(w>0)mine.buttons|=Regroup;}
     for(uint32_t g=sent_to+1;g<=f+1+delay;g++)store(g,me,mine); // (a longer delay: the frames between get this pad too)
     // host: a correction goes on the newest frame of our pad, one nobody has yet (ls_sync.h)
     if(hosting&&f+1+delay>sent_to){Slot &s=slot(f+1+delay);ls_sync_mark(s.pad[me],f+1+delay);}
@@ -335,7 +361,7 @@ static void frame_end(uint32_t f){
             else if(now-std::max(p.last_message,start)>patience)drop(k,f+1,"nothing from them for too long");}}
         else if(!peers[0].connection||now-std::max(peers[0].last_message,start)>patience){
             over=true;quit_to_title=true;
-            left_note=start-last_end>Patience?"THIS PC FROZE TOO LONG: THE OTHERS WENT ON WITHOUT YOU":"LOST THE CONNECTION TO THE HOST: THE RUN ENDED";
+            left_note=start-last_end>Patience?"THIS PC FROZE TOO LONG - THE OTHERS WENT ON: YOU REJOIN AT THEIR NEXT STOP":"LOST THE CONNECTION TO THE HOST - GETTING YOU BACK IN";
             {uint32_t at=sent_to+1;uint8_t m[9]={'L','S',Leave};memcpy(m+3,&at,4);m[7]=uint8_t(me);m[8]=1;send_up(m,9);} // (if the host is still there, it stops waiting for us)
             char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: no word from the host for too long (or its connection closed); the run ends here",f+1);log_line(t);return;
         }
@@ -352,8 +378,10 @@ static void frame_end(uint32_t f){
      auto &c=lockstep::clock_state;if(w>1)c.t0.QuadPart+=int64_t(w*double(c.freq.QuadPart)/1000.0);}
     applied=f+1;
     if(f%600==0&&f){char t[160];snprintf(t,sizeof(t),"lockstep net: frame %u: delay %u, %u hitches, waited %.0f ms for input in the last 10 s",f,delay,hitches,waited_ms);log_line(t);waited_ms=0;hitches=0;}
-    lockstep::Pad in[4];for(int k=0;k<4;k++){in[k]=k<players&&!gone(k,f+1)?slot(f+1).pad[k]:lockstep::Pad{};in[k].buttons&=~(1u<<31);} // (bit 31: the correction mark, not a button)
+    lockstep::Pad in[4];for(int k=0;k<4;k++){in[k]=k<players&&!gone(k,f+1)?slot(f+1).pad[k]:lockstep::Pad{};in[k].buttons&=~((1u<<31)|Regroup);} // (bit 31: the correction mark, not a button; Regroup: see regroup)
+    {const bool r=(slot(f+1).pad[0].buttons&Regroup)!=0;if(r&&!regroup_seen)notice("SOMEONE IS JOINING - THEY'RE IN AT THE NEXT STOP ON THE ROAD");regroup_seen=r;}
     for(int k=1;k<players;k++)if(left_at[k]==f+1&&(human_mask&(1u<<k))){ // their survivor goes back to the team (_try_unjoin, eax = player)
+        if(hosting)remember(k);
         uint32_t a=uint32_t(k),fn=0x42d5f0;__asm__ volatile("call *%1":"+a"(a):"r"(fn):"ecx","edx","memory","cc");
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d is gone; their survivor rejoins the team (%s)",f+1,k+1,a?"ok":"kept");log_line(t);
     }
@@ -385,6 +413,8 @@ static void begin(){ // at the sync, every copy
     matched=mismatched=0;waited_ms=0;hitches=0;
     memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
     ls_vote_reset();ls_menu_reset();ls_sync_reset();ls_safe_reset();
+    regrouping=saved_now=regroup_seen=false;if(hosting)for(int k=0;k<4;k++)run_id[k]=seats[k].id;
+    join_prompt(false);
     // game statics a fresh boot has at 0 but a run leaves behind (each copy ends a run differently): the zombie wave
     // timer (_game_update_state), the walk sound frame (_human_anim_walk), the last sound thing, and the particles
     // (some carry callbacks that touch the game)
@@ -413,7 +443,7 @@ static bool host_start(const char *folder,int slot){
         }
     }
     send_customs();send_stats();
-    start_delay=Delay;uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),human_mask};send_to_guests(go,8);
+    start_delay=want_delay(players);uint8_t go[8]={'L','S',Go,uint8_t(players),0,0,uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent the run (%u+%u bytes) and GO to %d guests",save_len[0],save_len[1],connected);log_line(t);
     armed_start=true;start_new=false;return true;
 }
@@ -423,6 +453,7 @@ static bool host_start(const char *folder,int slot){
 static void host_start_new(){
     count_players();int connected=__builtin_popcount(human_mask)-1;me=0;load_slot=SharedSlot;
     start_delay=want_delay(players); // (the lobby pings the guests, so the run starts at the right delay)
+    memset(want_name,0,sizeof(want_name));
     send_customs();send_stats();
     uint8_t go[8]={'L','S',Go,uint8_t(players),1,uint8_t(mode<0?0:mode),uint8_t(start_delay),human_mask};send_to_guests(go,8);
     char t[120];snprintf(t,sizeof(t),"lockstep net: host sent GO (new run) to %d guests, input delay %u",connected,start_delay);log_line(t);
@@ -434,6 +465,61 @@ static void host_start_new(){
 namespace lsnet {
 inline uint32_t rd(uint32_t a){return *(volatile uint32_t*)uintptr_t(a);}
 static uint32_t seat_slot(int k){return rd(0x9e20e8+4*k);}
+static const char *name_of(int id){auto c=((uint8_t*(__cdecl*)(int))uintptr_t(0x428ae0))(id);return c?(const char*)c+28:"";} // (_chara_get: its name)
+static const char *survivor_name(int k){uint32_t t=seat_slot(k);return t?name_of(int(rd(t+0x148))):"";}
+static void remember(int k){ // host: the survivor seat k's player has now
+    const uint64_t id=run_id[k];const char *nm=survivor_name(k);if(!id||!*nm)return;
+    Played *at=nullptr;for(auto &p:played)if(p.id==id)at=&p;if(!at)for(auto &p:played)if(!p.id){at=&p;break;}
+    if(!at)at=&played[0];at->id=id;snprintf(at->name,sizeof(at->name),"%s",nm);
+}
+static const char *recall(uint64_t id){for(auto &p:played)if(id&&p.id==id)return p.name;return "";}
+// "Press START to JOIN!" (_human_buddy_join_logic, when a teammate has no player and two controllers are about): in an
+// online run people join from the lobby, so the prompt is off while the run is on (only the prompt: its check jumps
+// past it). Every copy the same, from the start of the run.
+static void join_prompt(bool show){
+    static bool hidden;if(hidden==!show)return;
+    uint8_t *site=(uint8_t*)uintptr_t(0x45d5c7);static const uint8_t je[6]={0x0f,0x84,0x41,0xff,0xff,0xff},jmp[6]={0xe9,0x42,0xff,0xff,0xff,0x90};
+    if(memcmp(site,show?jmp:je,6))return;
+    DWORD old;if(!VirtualProtect(site,6,PAGE_EXECUTE_READWRITE,&old))return;
+    memcpy(site,show?je:jmp,6);VirtualProtect(site,6,old,&old);FlushInstructionCache(GetCurrentProcess(),site,6);hidden=!show;
+}
+static int waiting_seat(){ // host: a seat whose player is connected, at their title and not in the run (-1: none)
+    const uint64_t now=GetTickCount64();
+    for(int k=1;k<4;k++){Peer &p=peers[k-1];
+        if(p.connection&&p.session.phase==drnet::Phase::Ready&&seats[k].id&&wait_seen[k]&&now-wait_seen[k]<1500&&
+           (k>=players||!(human_mask&(1u<<k))||left_at[k]))return k;}
+    return -1;
+}
+static void regroup(uint32_t f){ // every copy, on the same frame (see Regroup)
+    over=true;quit_to_title=true;regrouping=true;regroup_from=GetTickCount64();left_note=nullptr;
+    if(hosting){
+        for(int k=0;k<players&&k<4;k++)if(!gone(k,f))remember(k);
+        for(int k=0;k<4;k++)snprintf(want_name[k],sizeof(want_name[k]),"%s",k==0?survivor_name(0):recall(seats[k].id));
+    }
+    char t[200];snprintf(t,sizeof(t),"lockstep net: frame %u: the run was saved with someone waiting to join; picking it back up from that save (%u checks matched, %u split)",f,matched,mismatched);log_line(t);
+}
+// The run's save (the game writes it only on the road, between stops): _word_strbuf_write opens "<slot>.save" through
+// _file_open_save_write; its call there comes here first, so saved_now is set inside the frame the save happens in,
+// on every copy alike, whichever script saved (the road's try-to-save, or MAIN_EVENT_DO_SAVE).
+static void *__cdecl strbuf_open(const char *name){
+    const size_t n=name?strlen(name):0;
+    if(n>=6&&!strcmp(name+n-5,".save")&&name[n-6]>='0'&&name[n-6]<='9'&&active&&!over)saved_now=true;
+    return ((void*(__cdecl*)(const char*))uintptr_t(0x403190))(name);
+}
+static bool patch(uintptr_t at,const uint8_t *want,const uint8_t *put,size_t n,const char *what){
+    uint8_t *site=(uint8_t*)at;if(!memcmp(site,put,n))return true;
+    if(memcmp(site,want,n)){char t[120];snprintf(t,sizeof(t),"lockstep net: %s: not the expected code; left alone",what);log_line(t);return false;}
+    DWORD old;if(!VirtualProtect(site,n,PAGE_EXECUTE_READWRITE,&old))return false;
+    memcpy(site,put,n);VirtualProtect(site,n,old,&old);FlushInstructionCache(GetCurrentProcess(),site,n);return true;
+}
+static void install(){ // at startup
+    // the save hook: call _file_open_save_write -> call strbuf_open
+    {const uint8_t was[5]={0xe8,0x95,0x0d,0xfc,0xff};uint8_t put[5]={0xe8};int32_t rel=int32_t(uint32_t(uintptr_t(&strbuf_open))-(0x4423f6+5));memcpy(put+1,&rel,4);
+     if(patch(0x4423f6,was,put,5,"run save hook"))log_line("lockstep net: run save hook in");}
+    // saveslot! keeps slots 0-7 (the game's own: 0-2 from its menus) instead of turning anything above 2 into 2: the
+    // shared run lives in slot SharedSlot, so it never writes over a player's own third slot
+    {const uint8_t was[2]={0x3c,0x02},put[2]={0x3c,0x07};if(patch(0x494ecf,was,put,2,"save slot range"))log_line("lockstep net: save slots 0-7");}
+}
 static void seats_frame(uint32_t f){
     if(rd(0xa103a4)!=0||[]{for(int k=0;k<4;k++)if(rd(0xa10570+k*0x1b4)!=uint32_t(k))return true;return false;}()){
         *(volatile uint32_t*)uintptr_t(0xa103a4)=0;((void(__cdecl*)())uintptr_t(0x47d1e0))(); // _main_update_joy_base
@@ -443,7 +529,8 @@ static void seats_frame(uint32_t f){
     for(int k=1;k<players&&k<4;k++){
         if(seat_slot(k)||left_at[k])continue;
         auto owned=[&](int c){for(int j=0;j<4;j++){uint32_t t=seat_slot(j);if(t&&int(rd(t+0x148))==c)return true;}return false;};
-        int c=-1;for(int i=0;i<4;i++){int x=team_at(i,1);if(x>0&&!owned(x)&&(c<0||x==seat_char[k]))c=x;} // (their own first, then the first free one)
+        int c=-1,best=0;for(int i=0;i<4;i++){int x=team_at(i,1);if(x<=0||owned(x))continue; // (their own first, then the first free one)
+            int score=want_name[k][0]&&!strcmp(name_of(x),want_name[k])?3:x==seat_char[k]?2:1;if(score>best){best=score;c=x;}}
         if(c<0)continue;
         uint32_t a=uint32_t(k),d=0,cc=uint32_t(c),fn=0x45d1f0; // _cycle_set_buddy(eax player, edx 0, ecx character)
         __asm__ volatile("call *%3":"+a"(a),"+d"(d),"+c"(cc):"r"(fn):"memory","cc");
@@ -507,6 +594,11 @@ static void lobby_tick(){
         else if(ls_overlay==ls_lobby_draw||ls_overlay==ls_note_overlay)ls_overlay=nullptr;
     }
     if(!lobby_id)mode=-1; // (kept through the start: every copy sets it as the run begins)
+    if(hosting&&lobby_id&&active&&!over){ // (to anyone not in the run: it's on, they join at the next stop)
+        static uint64_t told;const uint64_t now=GetTickCount64();
+        if(now-told>=1000){told=now;uint8_t m[7]={'L','S',LobbyState,0,0,uint8_t(mode<0?0xff:mode),2};send_to_guests(m,7);}
+    }
+    if(regrouping){ready_mask=0;count_left=0;count_from=0;return;}
     if(!in_lobby){ready_mask=0;count_left=0;count_from=0;host_choosing=false;return;}
     if(back_to_title){back_to_title=false;if(hosting){
         int m=read_mode();mode=m<0?0:m;
@@ -683,7 +775,7 @@ static void ls_net_tick(){
         }
     }
     {static bool checked;if(!checked&&at_title()){checked=true;recover_own_stats();}}
-    if(stats_swapped&&at_title()&&!lsnet::loading&&!lsnet::armed_start&&(!lsnet::active||lsnet::over))restore_stats();
+    if(stats_swapped&&at_title()&&!lsnet::loading&&(!lsnet::active||lsnet::over))restore_stats();
     if(cust_swapped&&(lsnet::over||(!lsnet::active&&!lsnet::loading&&!lsnet::armed_start)))restore_customs();
     if(lsinput::swapped&&(lsnet::over||!lockstep::clock_state.active))lsinput::leave(); // (the run is over: own controls)
     static const char *at=getenv("DRTC_LS_NET_START");static uint64_t first;static bool sent;
@@ -696,8 +788,37 @@ static void ls_net_tick(){
     if(lsnet::quit_to_title){lsnet::quit_to_title=false;eval_local("quit-to-title");log_line("lockstep net: back to the title");}
     // the shared run is over and this copy is back at the title: lockstep is off (the clock keeps running locally, so
     // the game's time never jumps), the main mod and the lobby run again, and the next START begins a new run
-    if(lsnet::active&&lsnet::over&&at_title()){lsnet::active=false;ls_overlay=nullptr;log_line("lockstep net: the shared run is closed; back in the lobby");}
-    if(lsnet::armed_start){
+    if(lsnet::active&&lsnet::over&&at_title()){lsnet::active=false;ls_overlay=nullptr;lsnet::join_prompt(true);log_line("lockstep net: the shared run is closed; back in the lobby");}
+    // this copy can load a run now: at its title for half a second with no main events queued (a copy that has just
+    // quit a run still has the run's last events in the queue; loading on top of them starts it somewhere else)
+    static uint64_t title_since;if(at_title()&&*(volatile int*)0xa1163c==0){if(!title_since)title_since=GetTickCount64();}else title_since=0;
+    const bool idle=title_since&&GetTickCount64()-title_since>=500&&!lsnet::active&&!lsnet::loading&&!stats_swapped&&!cust_swapped;
+    if(!hosting&&lobby_id&&idle&&!lsnet::armed_start&&peers[0].connection&&peers[0].session.phase==drnet::Phase::Ready){
+        static uint64_t told;if(GetTickCount64()-told>=500){told=GetTickCount64();uint8_t m[3]={'L','S',lsnet::JoinWait};lsnet::send_raw(peers[0],m,3);}
+    }
+    if(lsnet::regrouping&&hosting&&idle&&!lsnet::armed_start){ // the host, back at its title: the run again from its save
+        lsnet::regrouping=false;
+        uint8_t m[3+sizeof(lsnet::want_name)]={'L','S',lsnet::Names};memcpy(m+3,lsnet::want_name,sizeof(lsnet::want_name));lsnet::send_to_guests(m,sizeof(m));
+        char t[200];snprintf(t,sizeof(t),"lockstep net: picking the run back up: survivors %s / %s / %s / %s",lsnet::want_name[0],lsnet::want_name[1],lsnet::want_name[2],lsnet::want_name[3]);log_line(t);
+        if(!lsnet::host_start(save_dir,lsnet::SharedSlot)){lsnet::left_note="COULDN'T PICK THE RUN BACK UP (NO SAVE)";log_line("lockstep net: no save to pick the run back up from");}
+    }
+    { // (any way the connection went, once this guest has been in touch with the host in this lobby)
+        static uint64_t in_touch;
+        if(!hosting&&lobby_id&&peers[0].connection&&peers[0].session.phase==drnet::Phase::Ready)in_touch=lobby_id;
+        if(!hosting&&lobby_id&&lobby_id==in_touch&&!peers[0].connection&&!ls_reconnect_from&&!lsnet::active)ls_reconnect_from=GetTickCount64();
+    }
+    if(ls_reconnect_from&&!hosting&&!lsnet::active){ // a guest that lost the host: connect again while the lobby is there
+        const uint64_t now=GetTickCount64();static uint64_t tried;
+        if(!lobby_id)ls_reconnect_from=0;
+        else if(peers[0].connection&&peers[0].session.phase==drnet::Phase::Ready){ls_reconnect_from=0;log_line("lockstep net: back in touch with the host");
+            if(lsnet::left_note){lsnet::left_note="THE CONNECTION DROPPED FOR A MOMENT - YOU'RE BACK IN TOUCH WITH THE HOST";ls_note_from_now();}}
+        else if(now-ls_reconnect_from>60000){ls_reconnect_from=0;lsnet::left_note="COULDN'T GET BACK IN TOUCH WITH THE HOST";ls_note_from_now();log_line("lockstep net: no way back to the host; leaving the lobby");leave();}
+        else if(!peers[0].connection&&now-tried>=3000){tried=now;log_line("lockstep net: connecting to the host again");reconnect_owner();}
+    }
+    if(lsnet::regrouping&&!hosting&&!lsnet::active&&GetTickCount64()-lsnet::regroup_from>60000){
+        lsnet::regrouping=false;lsnet::left_note="THE HOST DIDN'T PICK THE RUN BACK UP";log_line("lockstep net: no run from the host after the regroup");
+    }
+    if(lsnet::armed_start&&(hosting||idle)){ // (a guest still on its way back to the title loads once it's there)
         lsnet::armed_start=false;lsnet::loading=true;
         use_run_customs(); // (before the run starts: the game shuffles them into the run's pool at its start)
         use_run_stats();

@@ -291,6 +291,7 @@ static void ls_lobby_go(){ // the countdown ended: the shared run starts on ever
     if(!freeze_party())return;
     party_active=false; // (the host-streaming run isn't used; the copies run the game themselves)
     lsnet::host_start_new();
+    joinable(true); // (friends can still come in: they join the run at its next stop on the road, ls_net.h regroup)
 }
 static int progress_baseline[128];
 static void received_award(unsigned key,unsigned amount){

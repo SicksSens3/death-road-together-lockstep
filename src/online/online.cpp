@@ -188,6 +188,9 @@ static int pending_kind,command;
 static bool hosting,started,available,net_debug_overlay;
 // Lockstep is how this mod plays online (DRTC_HOST_STREAM=1: the main mod's host streaming instead, for comparison)
 static const bool ls_online=!getenv("DRTC_HOST_STREAM");
+// lockstep guest: when its connection to the host dropped (0: it didn't). It stays in the Steam lobby and connects
+// again (ls_net.h); the run, if it went on, takes it back at its next stop on the road
+static uint64_t ls_reconnect_from;
 static bool private_lobby_created,private_listener_created;
 static drnet::Access access;
 
@@ -705,6 +708,7 @@ static void on_connection(SteamNetConnectionStatusChangedCallback_t *event){
                     session_abandoned=true;
                 push_roster();
             }else if(party_active&&(host_missing||info.m_eEndReason!=1002)&&info.m_eEndReason!=1003&&info.m_eEndReason!=1004&&info.m_eEndReason!=1005)lose_host();
+            else if(ls_online&&lobby_id&&(info.m_eEndReason<1002||info.m_eEndReason>1005)){if(!ls_reconnect_from)ls_reconnect_from=GetTickCount64();set_status("Lost the host's connection. Reconnecting...");}
             else {leave();if(info.m_eEndReason==1003)set_status("The host removed you from the lobby.");else if(info.m_eEndReason==1005)set_status("Disconnected by host: packet rate limit exceeded.");}}
         else sockets->CloseConnection(handle,1001,"Closed",false);
     }
@@ -849,7 +853,7 @@ static void poll_messages(Peer &peer,uint64_t now){
                 if(valid){auto &seat=seats[1+(&peer-peers)];if(!party_active&&!seat.id)seat={}; // (a bot there makes room)
                     seat.id=peer_id;push_roster();}
                 if(valid&&peer.connection&&party_active)valid=restore_guest(peer)&&recovery_snapshot(peer);}
-            if(valid&&packet.type==Type::Ready&&game_mode&&!host_missing&&!preview_matches(lobby_id)){
+            if(valid&&packet.type==Type::Ready&&game_mode&&!host_missing&&!ls_reconnect_from&&!preview_matches(lobby_id)){ // (lockstep: someone coming back already looked)
                 message->Release();leave();set_status("Host upgrades changed before joining. Review them again.");continue;
             }
             if(valid&&packet.type==Type::Ready&&host_missing){
@@ -1061,7 +1065,7 @@ extern "C" __declspec(dllexport) void __cdecl dr_online_tick(){
                 }
             }
         }
-        for(auto &p:peers){bool had=p.connection;poll_messages(p,now);if(had&&!p.connection){if(hosting)push_roster();else if(party_active)lose_host();else leave();}}
+        for(auto &p:peers){bool had=p.connection;poll_messages(p,now);if(had&&!p.connection){if(hosting)push_roster();else if(party_active)lose_host();else if(ls_online&&lobby_id){if(!ls_reconnect_from)ls_reconnect_from=now;}else leave();}}
         if(invite_code::connect_at&&GetTickCount64()>=invite_code::connect_at){invite_code::connect_at=0;if(lobby_id&&!hosting&&!peers[0].connection)reconnect_owner();}
         if(command){int action=command;command=0;
             if((action==1||action==3||action==6)&&!lobby_id&&!pending_call){
@@ -1431,6 +1435,7 @@ extern "C" __declspec(dllexport) int __cdecl dr_online_start(const char *game,co
     if(game_mode)update::begin();
     if(game_mode)log_line(lockstep::install_clock()?"lockstep: clock hooks in":"lockstep: clock hooks FAILED");
     if(game_mode)lsinput::install();
+    if(game_mode)lsnet::install();
     if(game_mode)log_line(dmath::install()?"lockstep: deterministic maths in (sin, sinf, atan2, pow)":"lockstep: deterministic maths FAILED");
     if(game_mode){lockstep::ui_key=[](uint8_t *e){return dr_online_key(e);};log_line(lockstep::install_pads()?"lockstep: controller hooks in":"lockstep: controller hooks FAILED");}
     if(game_mode)ls_log_thunks("dr_online_start");
