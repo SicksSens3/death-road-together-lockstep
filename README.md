@@ -37,8 +37,8 @@ You don't need to download anything again. When a new version is out, a pulsing 
    - **STEAM FRIENDS**: pick friends from the mod's list instead. They accept the Steam invite.
    - **COPY FRIEND CODE**: send the code (`DRT-...`) to friends. They copy it, press **INVITE FRIENDS** (or EXTRA's multiplayer settings) and choose **JOIN WITH FRIEND CODE**. **NEW FRIEND CODE** makes a new one, so old codes stop working.
 2. **Everyone picks their survivor** by clicking their own card.
-3. **Friends press READY UP.** A paint blob in your colour shows on your card when you're ready (P1 gold, P2 purple, P3 cyan, P4 green).
-4. **The host presses START GAME and picks the mode.** Everyone sees which mode it is.
+3. **The host presses PICK GAME MODE** and picks the mode. Everyone sees which mode it is.
+4. **Everyone presses READY UP** (the host too). A paint blob in your colour shows on your card when you're ready (P1 gold, P2 purple, P3 cyan, P4 green). Press it again if you're not ready after all.
 
    ![Two friends ready, the host about to pick the mode](docs/images/lobby-ready.png)
 
@@ -47,6 +47,10 @@ You don't need to download anything again. When a new version is out, a pulsing 
    ![The countdown](docs/images/lobby-countdown.png)
 
 **Same view for everyone.** In a shared run every PC shows the same 16:9 view of the world, scaled to fit your window (a window of another shape gets black bars). The run also uses the host's custom characters as the people you can meet on the road; your own come back when the run ends, and nothing is saved over them. It plays with the host's unlocks and shop upgrades too: yours come back when it ends, with what you earned in the run added.
+
+**Joining a run that's on.** A friend who accepts an invite while the others are on a run waits at their title (*THE RUN IS ALREADY ON*). At the run's next stop on the road, everyone's game picks the run back up from that spot with them in (it takes about half a second). They play a free teammate, or their own survivor if there's none. The host can invite from the pause menu too (**INVITE FRIENDS**).
+
+**If a connection drops,** the game reconnects by itself and that player is back in at the next stop with their survivor. Meanwhile the run goes on, and their survivor stays with the team. If the host leaves, the run ends and everyone goes back to the title.
 
 **In the run:** the mouse works in the menus: point at a choice to move your cursor there and click to vote, click the game's own buttons, and click in the pause menu. Esc opens a pause menu on your screen only. The run keeps going for everyone else, so be quick. **LEAVE THE RUN** takes you back to the title. When a run ends, everyone goes back to the lobby and can start another.
 

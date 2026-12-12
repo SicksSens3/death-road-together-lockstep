@@ -522,7 +522,18 @@ static bool patch(uintptr_t at,const uint8_t *want,const uint8_t *put,size_t n,c
     DWORD old;if(!VirtualProtect(site,n,PAGE_EXECUTE_READWRITE,&old))return false;
     memcpy(site,put,n);VirtualProtect(site,n,old,&old);FlushInstructionCache(GetCurrentProcess(),site,n);return true;
 }
+// TEST ONLY: DRTC_TEST_MINIMIZE="after_ms:for_ms": this copy's window is minimized that long after startup, then
+// restored (a player who minimizes the game mid-run)
+static volatile int test_minimized; // 1 minimized, 2 restored (logged by the frame end)
+static BOOL CALLBACK own_window(HWND h,LPARAM out){DWORD pid=0;GetWindowThreadProcessId(h,&pid);
+    if(pid==GetCurrentProcessId()&&IsWindowVisible(h)&&!GetWindow(h,GW_OWNER)){*(HWND*)out=h;return FALSE;}return TRUE;}
+static DWORD WINAPI test_minimize(void *){
+    const char *t=getenv("DRTC_TEST_MINIMIZE");const int after=atoi(t),dur=strchr(t,':')?atoi(strchr(t,':')+1):10000;
+    Sleep(DWORD(after));HWND h=nullptr;EnumWindows(own_window,LPARAM(&h));if(!h)return 0;
+    ShowWindow(h,SW_MINIMIZE);test_minimized=1;Sleep(DWORD(dur));ShowWindow(h,SW_RESTORE);test_minimized=2;return 0;
+}
 static void install(){ // at startup
+    if(getenv("DRTC_TEST_MINIMIZE"))CloseHandle(CreateThread(nullptr,0,test_minimize,nullptr,0,nullptr));
     // the save hook: call _file_open_save_write -> call strbuf_open
     {const uint8_t was[5]={0xe8,0x95,0x0d,0xfc,0xff};uint8_t put[5]={0xe8};int32_t rel=int32_t(uint32_t(uintptr_t(&strbuf_open))-(0x4423f6+5));memcpy(put+1,&rel,4);
      if(patch(0x4423f6,was,put,5,"run save hook"))log_line("lockstep net: run save hook in");}
@@ -571,6 +582,7 @@ static void recruit_newcomers(uint32_t f){
     }
 }
 static void frame_hook(uint32_t f){
+    {static int was;if(test_minimized!=was){was=test_minimized;char t[80];snprintf(t,sizeof(t),"test: frame %u: window %s",f,was==1?"minimized":"restored");log_line(t);}}
     frame_end(f);if(!over){seats_frame(f);ls_safe_step(f);if(f==2&&newcomers){recruit_newcomers(f);newcomers=0;}}
     static const bool god=getenv("DRTC_LS_TEST_GOD")!=nullptr; // TEST ONLY (set on every copy): the team can't be hurt
     if(god&&!over)eval_local("1 to dr-god ' dr-protect foreach-team-char");
