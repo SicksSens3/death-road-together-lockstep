@@ -115,23 +115,29 @@ static void draw(){
 }
 }
 namespace lspointer {
-// The game keeps the mouse at 0x9525a0/a4 (window pixels, ints) and 0x86c850/54 (its own units, floats), from mouse
-// events; lockstep keeps those from it (they differ per PC). While a screen draws, they hold this PC's own pointer, so
-// the game's hand cursor and its hover (highlights, item popups) follow it; the shared values go back at the frame's end, so
-// the simulation never sees ours. Clicks still go through the pads (ls_vote.h).
-static int32_t keep_i[2];static float keep_f[2];static bool lent;
+// The game keeps the mouse at 0x9525a0/a4 (_mouse_state: window pixels, ints) and 0x86c850/54 (_mouse: its own units),
+// from mouse events, which lockstep keeps from it (they differ per PC). Its hover test (_main_is_cursor_hover 0x478f80,
+// called by the buttons' draw) and its hand (_cursor_draw 0x431b60, sprite _cursor_spriteid) use the mouse only while
+// _cursor_timeout (0x4d1340) runs: a mouse move sets it to 60 frames, the update counts it down, a stick move zeroes it.
+// While this PC's screen draws, all three hold this PC's own pointer (the timer running for 3 s after it moved), so the
+// highlight and the hand follow our mouse on our screen only; the shared values go back before the next frame, so the
+// simulation never sees ours. Clicks still go through the pads (ls_vote.h).
+constexpr uintptr_t CursorTimeout=0x4d1340;
+static int32_t keep_i[2],keep_timeout;static float keep_f[2];static bool lent;static uint64_t pad_at; // pad_at: our keys/controller last used
 static void lend(){
     if(lent||!lockstep::clock_state.active||lsnet::over)return;
     const auto &m=lsvote::ptr;
     auto pi=(int32_t*)0x9525a0;auto pf=(float*)0x86c850;
-    memcpy(keep_i,pi,8);memcpy(keep_f,pf,8);lent=true;
+    memcpy(keep_i,pi,8);memcpy(keep_f,pf,8);keep_timeout=*(int32_t*)CursorTimeout;lent=true;
+    const bool use=m.in&&lsvote::moved_at>=pad_at&&GetTickCount64()-lsvote::moved_at<10000; // (the mouse is what we use now)
+    *(int32_t*)CursorTimeout=use?60:0; // (0: the game's own cursors, moved by the pads, show the selection)
     if(!m.in)return;
     static float ratio;if(!ratio){ratio=keep_f[0]>1&&keep_i[0]>1?float(keep_i[0])/keep_f[0]:*(float*)0x4d14ac;if(!(ratio>.1f&&ratio<16))ratio=2;}
     pi[0]=int32_t(m.x);pi[1]=int32_t(m.y);pf[0]=m.x/ratio;pf[1]=m.y/ratio;
 }
 static void give_back(){ // (at the frame's end, after everything drew: the game's own hand draws after the screens)
     if(!lent)return;lent=false;
-    memcpy((void*)0x9525a0,keep_i,8);memcpy((void*)0x86c850,keep_f,8);
+    memcpy((void*)0x9525a0,keep_i,8);memcpy((void*)0x86c850,keep_f,8);*(int32_t*)CursorTimeout=keep_timeout;
 }
 static void draw(){
     static const bool arrow=getenv("DRTC_LS_OWN_ARROW")!=nullptr; // (the old extra arrow: on a real screen the game's hand is the system cursor, already at the mouse)
@@ -155,7 +161,12 @@ static void draw(){
 }
 }
 // the mouse over a vote choice (not while our pause menu covers it; the test bots only with the TEST ONLY switch)
-static void ls_vote_mouse(lockstep::Pad &mine,bool bot){lsvote::ready(mine);if(!lsmenu::open&&(!bot||lsvote::test_mouse!=-1))lsvote::mouse(mine);}
+static void ls_vote_mouse(lockstep::Pad &mine,bool bot){
+    // (the keys or a controller used after the mouse: the game's own cursors show the selection again, as when a stick
+    // moves in the game; ls_menu.h lspointer::lend)
+    bool pad_used=(mine.buttons&0x1fffffu)!=0;for(int a=0;a<4;a++)if(std::abs(int(mine.axes[a]))>8000)pad_used=true;
+    if(pad_used&&!bot&&!getenv("DRTC_TEST_POINTER"))lspointer::pad_at=GetTickCount64();
+    lsvote::ready(mine);if(!lsmenu::open&&(!bot||lsvote::test_mouse!=-1))lsvote::mouse(mine);}
 static void ls_menu_reset(){lsmenu::open=lsmenu::confirm=false;lsmenu::last={};}
 // Player rings (lockstep, drawing only): a faint ring in the player's vote colour (gold, magenta, cyan, green) at the
 // feet of each player's survivor, so everyone can tell who is who while walking. Drawn just before the room's things
