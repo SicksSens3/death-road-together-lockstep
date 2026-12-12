@@ -1,5 +1,42 @@
 # Where we left off
 
+**2026-12-12: after v0.6.11 (not released; branch sicks/lockstep-v2 up to 46b65f3).** Release notes must mention the
+data fix below (the shared run used to overwrite every player's own third save slot).
+- Menus (03c0e72): the game's hover highlight and hand follow this PC's mouse (_cursor_timeout 0x4d1340, _mouse_state
+  and _mouse hold our own pointer while our screen draws, and go back before the next frame).
+- Controls (b583af9, 9489c63): every copy uses the game's default bindings table in a run; each player's own bindings
+  (keys, Moki's mouse buttons, controller buttons, deadzone per axis) make their pad. A guest with other bindings
+  split the run before (26 splits in 2400 frames, now 0). Space confirms in menus only.
+- Connection loss (1a68140): the host drops a silent/closed player at the first frame it lacks their pad, resends
+  their last 24 pads, then a Leave, so every copy stops them at the same frame; their survivor stays with the team.
+  Effective patience is 15 s (the main mod's heartbeat closes a silent peer then). WAITING FOR PLAYER N overlay after
+  1 s; toasts when someone leaves/drops; after a stall over 100 ms the frame clock restarts from now (no catch-up race).
+- Drop-in (d78d9d3, 9ed4c0e): a friend who joins while the run is on waits at their title (THE RUN IS ALREADY ON,
+  greyed JOINING SOON button). The run's save hook (call at 0x4423f6 -> strbuf_open) marks the frame the game saves;
+  if the host's pad that frame has Regroup (bit 22: someone waiting), every copy stops there and everyone loads the
+  host's save (~0.5 s). Players get their survivors back by name; a newcomer takes a free teammate, or, while the
+  team has fewer survivors than players, their own lobby character is recruited on frame 2 (start-game1's recruit
+  steps as our own word dr-ls-recruit: game-start.df's words are gone once a saved run loads, and the script's
+  if/then only works inside a defined word). A save on the run's end screen (no one alive) never regroups.
+- Reconnect: a guest that loses the host stays in the Steam lobby and reconnects every 3 s for up to 60 s, then comes
+  back in at the next save with its survivor. A copy loads only once its title has settled (queue 0xa1163c empty,
+  500 ms at the title): loading over leftover main events split the run.
+- DATA FIX: saveslot! (0x494ec0) clamped any slot above 2 to 2 (cmp al,2 at 0x494ecf), so the shared run (slot 7)
+  wrote over each player's own slot 2 file ("third slot"), and saved-run loads read each guest's own 2.save. Patched
+  to 0-7; the shared run is now 7.save/7.slot.
+- "Press START to JOIN!" off during online runs (0x45d5c7 je -> jmp). The host's private pause menu has INVITE FRIENDS
+  (Steam's invite dialog; overlay off: the friend code to the clipboard).
+- Font: a colon drops out in lowercase overlay lines (uppercase ones like MODE: NORMAL are fine): use dashes.
+- Test switches: DRTC_TEST_BINDS/_BINDS_SET/_OLD_BINDS/_KEYS/_SAVE_OPTIONS (controls), DRTC_TEST_STALL/_CRASH/_NOTE
+  (connection loss), DRTC_FAKE_INVITE_AFTER_MS (fake Steam takes invites late), DRTC_LS_TEST_GOD (every copy: the
+  team can't be hurt, so bots reach a road save).
+- Bench recipe, late joiner (3 copies, ~160 s): 1:DRTC_TEST_HOST_START=20000, 1:DRTC_LS_TEST_MODE=normal,
+  2/3:DRTC_LS_TEST_READY=8000, 3:DRTC_FAKE_INVITE_AFTER_MS=39500, every copy DRTC_LS_BOT=1,
+  DRTC_LS_TEST_SAFE=0.400:1,0.400:2, DRTC_LS_TEST_GOD=1. Result: regroup at the save near frame 2417, team 2 -> 3
+  (the joiner's own character), player 3 takes it at the first walking frame, 0 splits over 6000 frames.
+  Frozen guest: 2:DRTC_TEST_STALL=3500:20000 ("frame:ms") -> dropped, reconnects, back in at the next save, 0 splits.
+- Next ideas: host migration (every copy has the whole state), separate rooms (see 2026-12-09 below), vsync pacing.
+
 **2026-12-09 (later): rooms.** The owner reported (their split v0.6.9 game): P1's camera followed P2, P1's survivor
 vanished, P1 couldn't go through a door. P1's log: "player 1 is safe (door) at 230.8,271.8 room 1" then "the lead goes
 to player 2": the first location's door out is a safe zone; P1 became a spectator. Working as built, but confusing.
