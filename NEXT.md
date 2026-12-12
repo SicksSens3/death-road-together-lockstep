@@ -1,5 +1,7 @@
 # Where we left off
 
+**2026-12-12: v0.6.12 released** (zip sha256 5b9e069f55155e64999161fc929148606c0f4a2267ac7bb048cb517eb43100dd), on the owner's go. Fast Text with different settings per PC still untested.
+
 **2026-12-12 (later), still unreleased, branch sicks/lockstep-v2.** Stopped here on the owner's request.
 - Late joiner's own survivor works (9ed4c0e: team 2 -> 3 in the bench). Pause menu INVITE FRIENDS (host), JOINING SOON
   for a late joiner, a guest's INVITE FRIENDS is a greyed HOST INVITES (it was a dead end), no upgrade warning/merge
