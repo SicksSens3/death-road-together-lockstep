@@ -89,6 +89,10 @@ static bool over,on_game_over; // over: the shared run ended (every copy leaves 
 // a player who leaves sends Leave for the frame its next input was due; every copy has it before it needs that frame,
 // so from there on every copy stops waiting for them and frees their survivor at the same frame
 static uint32_t left_at[4];static bool quit_to_title;
+// a line at the top of everyone's screen for a few seconds (ls_menu.h lsspectate::draw): who left the run
+static char toast[96];static uint64_t toast_until;
+static void say(int k,bool lost){snprintf(toast,sizeof(toast),lost?"PLAYER %d LOST CONNECTION - THEIR SURVIVOR STAYS WITH THE TEAM":"PLAYER %d LEFT - THEIR SURVIVOR STAYS WITH THE TEAM",k+1);toast_until=GetTickCount64()+6000;}
+static const char *left_note; // why this copy's run ended, for its title screen (null: it ended normally)
 static bool gone(int k,uint32_t f){return left_at[k]&&f>=left_at[k];}
 
 static Slot &slot(uint32_t f){Slot &s=ring[f&255];if(s.frame!=f){s=Slot{};s.frame=f;}return s;}
@@ -159,8 +163,9 @@ static void receive(int from,const uint8_t *b,size_t n){
         int k=b[3];uint32_t first;memcpy(&first,b+4,4);uint32_t count=b[8];
         if(k>=4||count>Window||n!=9+count*16)return;
         if(hosting&&k!=from+1)return; // a guest speaks only for its own seat
+        if(hosting&&left_at[k])return; // (gone: the host sent everyone their last pads with the Leave)
         for(uint32_t i=0;i<count;i++){
-            uint32_t f=first+i;if(f<=applied||f>applied+200)continue; // (only frames still to come, inside the ring)
+            uint32_t f=first+i;if(f<=applied||f>applied+200||(left_at[k]&&f>=left_at[k]))continue; // (only frames still to come, inside the ring)
             Slot &s=slot(f);if(s.have&(1u<<k))continue;
             lockstep::Pad p;memcpy(p.axes,b+9+i*16,12);memcpy(&p.buttons,b+9+i*16+12,4);store(f,k,p);
         }
@@ -205,15 +210,17 @@ static void receive(int from,const uint8_t *b,size_t n){
             if(FILE *f=fopen(path,"wb")){fwrite(save_buf[file],1,save_len[file],f);fclose(f);}
         }
         armed_start=true;break;}
-    case Leave:{
-        if(n!=8||!active||over)return;
+    case Leave:{ // (b[8], if there: 1 = their connection was lost, else they left)
+        if((n!=8&&n!=9)||!active||over)return;
         uint32_t f;memcpy(&f,b+3,4);int k=b[7];if(k>=4||left_at[k])return;
         if(hosting&&k!=from+1)return;
         if(hosting)send_to_guests(b,n,from);
         char t[120];snprintf(t,sizeof(t),"lockstep net: player %d leaves the run at frame %u",k+1,f);log_line(t);
         if(k==0){ // the host left: nobody relays the pads any more, so the shared run ends here
-            over=true;quit_to_title=true;log_line("lockstep net: the host left; shared session ended");
-        }else left_at[k]=f;
+            over=true;quit_to_title=true;left_note="THE HOST LEFT: THE RUN ENDED";log_line("lockstep net: the host left; shared session ended");
+        }else if(k==me&&!hosting){ // the host stopped hearing from us and went on without us
+            over=true;quit_to_title=true;left_note="YOUR CONNECTION DROPPED: THE OTHERS WENT ON WITHOUT YOU";log_line("lockstep net: the host dropped this copy from the run");
+        }else{left_at[k]=f;say(k,n==9&&b[8]==1);}
         break;}
     case ReadyUp:{ // guest -> host: READY UP pressed (b[3]: 1 ready, 0 not)
         if(!hosting||n!=4||from<0||from>2||active)return;
@@ -260,8 +267,30 @@ static void tune_delay(uint32_t f){
     char t[220];snprintf(t,sizeof(t),"lockstep net: frame %u: input delay %u -> %u frames (round trips %.0f %.0f %.0f ms, worst-but-one %.0f %.0f %.0f ms)",f,delay,want,rtt[1],rtt[2],rtt[3],rough_rtt(1),rough_rtt(2),rough_rtt(3));log_line(t);
     delay=want;uint8_t m[4]={'L','S',SetDelay,uint8_t(want)};send_to_guests(m,4);
 }
+// A player who is gone (connection closed, or silent for Patience ms) leaves at a frame every copy agrees on. The
+// host picks it: the first frame it doesn't have their pad for. Every frame before it was relayed to the guests, but
+// some relay may have been lost, so their last Window pads go again (reliable) ahead of the Leave: every copy then
+// has the same pads for them up to that frame, and none from it on. Their survivor rejoins the team (as when
+// someone leaves from the pause menu).
+constexpr uint64_t Patience=20000;
+static void (*ls_wait_draw)(int k); // ls_menu.h: "waiting for player k+1" over this frame, shown at once
+static void drop(int k,uint32_t at,const char *why){ // host
+    if(k<1||k>3||left_at[k])return;
+    uint32_t first=at>Window?at-Window:1,count=at-first;
+    uint8_t b[9+Window*16]={'L','S',Input,uint8_t(k)};memcpy(b+4,&first,4);b[8]=uint8_t(count);
+    for(uint32_t i=0;i<count;i++){const auto &p=slot(first+i).pad[k];memcpy(b+9+i*16,p.axes,12);memcpy(b+9+i*16+12,&p.buttons,4);}
+    if(count)send_to_guests(b,9+count*16,-1,true);
+    uint8_t m[9]={'L','S',Leave};memcpy(m+3,&at,4);m[7]=uint8_t(k);m[8]=1;send_to_guests(m,9);say(k,true);
+    left_at[k]=at;
+    char t[160];snprintf(t,sizeof(t),"lockstep net: player %d dropped from frame %u (%s)",k+1,at,why);log_line(t);
+}
 // end of frame f (inside SwapWindow): send our pad for f+1+delay, wait for everyone's pads for f+1, apply them
 static void frame_end(uint32_t f){
+    if(static const char *t=getenv("DRTC_TEST_STALL");t){ // TEST ONLY: "frame:ms[,frame:ms]": this copy freezes that long (a stalled PC)
+        for(const char *q=t;*q;){unsigned a,ms;if(sscanf(q,"%u:%u",&a,&ms)==2&&a==f){char m[80];snprintf(m,sizeof(m),"test: stalling %u ms at frame %u",ms,f);log_line(m);Sleep(ms);}
+            const char *e=strchr(q,',');if(!e)break;q=e+1;}
+    }
+    if(static const char *t=getenv("DRTC_TEST_CRASH");t&&f==uint32_t(atoi(t))){log_line("test: this copy dies now");TerminateProcess(GetCurrentProcess(),3);} // TEST ONLY
     // (after the run: this copy's own controller only, as before lockstep; its keyboard and mouse are events again)
     {static const bool no_pass=getenv("DRTC_LS_NO_PASS")!=nullptr;lockstep::pass_local=over&&!no_pass;} // (TEST ONLY switch)
     lockstep::Pad mine=over?lockstep::local_pad(false):use_bot&&!lsinput::test_keys(f)?bot.step():lsinput::pad(); // (ls_input.h: this player's own bindings)
@@ -289,17 +318,34 @@ static void frame_end(uint32_t f){
     if(f+1+delay>sent_to)sent_to=f+1+delay;
     send_window();
     auto want=[&]{uint8_t w=0;for(int k=0;k<players;k++)if(!gone(k,f+1))w|=uint8_t(1u<<k);return w;};
-    uint64_t start=GetTickCount64(),told=start,resent=start;double wait_from=now_ms();
+    uint64_t start=GetTickCount64(),told=start,resent=start;double wait_from=now_ms();bool shown=false;
+    static uint64_t last_end;if(!last_end||f<2)last_end=start; // (the last frame end: a long gap before this one is this PC freezing)
     while((slot(f+1).have&want())!=want()){
         pump();
         if((slot(f+1).have&want())==want())break;
         uint64_t now=GetTickCount64();
         if(now-resent>=15){resent=now;send_window();} // (lost on the way: send it again)
         if(now-told>2000){told=now;char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u waiting for players (have %x of %x)",f+1,slot(f+1).have,want());log_line(t);}
-        if(now-start>30000){log_line("lockstep net: no input for 30 s; going on with neutral pads");break;}
         if(over)return; // the host left while we waited
+        // a connection that's gone, or quiet too long (longer while the run loads): the host drops that player at
+        // this frame (every copy the same); a guest that lost the host ends the run
+        const uint64_t patience=f<600?60000:Patience;const uint8_t missing=uint8_t(want()&~slot(f+1).have);
+        if(hosting){for(int k=1;k<4;k++)if(missing&(1u<<k)){Peer &p=peers[k-1];
+            if(!p.connection)drop(k,f+1,"their connection closed");
+            else if(now-std::max(p.last_message,start)>patience)drop(k,f+1,"nothing from them for too long");}}
+        else if(!peers[0].connection||now-std::max(peers[0].last_message,start)>patience){
+            over=true;quit_to_title=true;
+            left_note=start-last_end>Patience?"THIS PC FROZE TOO LONG: THE OTHERS WENT ON WITHOUT YOU":"LOST THE CONNECTION TO THE HOST: THE RUN ENDED";
+            {uint32_t at=sent_to+1;uint8_t m[9]={'L','S',Leave};memcpy(m+3,&at,4);m[7]=uint8_t(me);m[8]=1;send_up(m,9);} // (if the host is still there, it stops waiting for us)
+            char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: no word from the host for too long (or its connection closed); the run ends here",f+1);log_line(t);return;
+        }
+        // after a second: say who we're waiting for (once: the picture stays up until the frame goes on), and
+        // keep the window answering Windows meanwhile
+        if(!shown&&now-start>=1000&&ls_wait_draw){shown=true;int k=0;while(k<4&&!(missing&(1u<<k)))k++;ls_wait_draw(k<4?k:-1);}
+        if(shown){static auto pump_events=lockstep::sdl_fn<void(__cdecl*)()>("SDL_PumpEvents");if(pump_events)pump_events();}
         Sleep(0);
     }
+    last_end=GetTickCount64();
     {double w=now_ms()-wait_from;waited_ms+=w;if(w>10)++hitches;
      // a copy that ran ahead of the others moves its 60-a-second schedule back by the wait, so it settles into their
      // pace with even frames instead of hurrying to catch up and waiting again (only the pacing: game time is frames)
@@ -428,6 +474,7 @@ namespace lsnet{static bool loading;}
 // starts. Anyone un-readying (or the host pressing START again, or someone leaving) stops the countdown.
 static void ls_lobby_go(); // party_game.h: check the seats and send GO
 static void ls_lobby_draw(); // ls_menu.h
+static void ls_note_overlay();static void ls_note_from_now(); // ls_menu.h: why the last run ended early
 static bool at_title();
 namespace lsnet{
 // host: the session handler asks party action 60 first while the host is on the mode screen (party_game.h). Checked
@@ -453,7 +500,12 @@ static uint8_t lobby_need(){ // host: the guests in the lobby
 }
 static void lobby_tick(){
     const bool in_lobby=ls_online&&lobby_id&&!active&&!loading&&!party_active;
-    if(in_lobby&&at_title())ls_overlay=ls_lobby_draw;else if(ls_overlay==ls_lobby_draw)ls_overlay=nullptr;
+    { // the title's overlay: the lobby's lines (with the note on why the last run ended, if it ended early), or the note alone
+        if(static const char *tn=getenv("DRTC_TEST_NOTE");tn&&!left_note&&at_title()&&GetTickCount64()>15000){static uint64_t at0;if(!at0)at0=GetTickCount64();if(GetTickCount64()-at0>8000)left_note="TEST: WHY THE LAST RUN ENDED";} // TEST ONLY
+        static bool noted;if(left_note&&!active&&at_title()){if(!noted){noted=true;ls_note_from_now();}}else if(!left_note)noted=false;
+        if(in_lobby&&at_title())ls_overlay=ls_lobby_draw;else if(left_note&&!active&&at_title())ls_overlay=ls_note_overlay;
+        else if(ls_overlay==ls_lobby_draw||ls_overlay==ls_note_overlay)ls_overlay=nullptr;
+    }
     if(!lobby_id)mode=-1; // (kept through the start: every copy sets it as the run begins)
     if(!in_lobby){ready_mask=0;count_left=0;count_from=0;host_choosing=false;return;}
     if(back_to_title){back_to_title=false;if(hosting){

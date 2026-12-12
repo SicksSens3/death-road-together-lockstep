@@ -21,7 +21,7 @@ static void text(const char *s,float cx,float y,float scale,float r,float g,floa
 static uint32_t drawn; // the frame drawn last (once a frame, whichever render pass comes first)
 static void draw(){
     if(drawn==lockstep::clock_state.frame)return;drawn=lockstep::clock_state.frame;
-    eventvote::load_paint();dice::solid=eventvote::particles+63;
+    eventvote::load_paint();eventvote::dice::solid=eventvote::particles+63;
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
     dice::rect(0,0,w,h,0,0,0,.45f);
@@ -102,7 +102,8 @@ static void draw(){
     bool now=since!=UINT32_MAX&&f-since>=30;
     if(now!=was){was=now;char t[80];snprintf(t,sizeof(t),"lockstep: frame %u: %s",lockstep::clock_state.frame,now?"spectating":"not spectating");log_line(t);}
     const int kind=lsnet::active&&!lsnet::over&&lsnet::me>=0&&state()==0x4d1400?ls_safe_kind(lsnet::me):0,left=state()==0x4d1400?ls_safe_left():-1;
-    if(!now&&!kind&&left<0)return;
+    const bool toast=lsnet::active&&!lsnet::over&&GetTickCount64()<lsnet::toast_until;
+    if(!now&&!kind&&left<0&&!toast)return;
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),u=*(float*)0x4d14ac;
     if(now)lsmenu::text("SPECTATING",w*.5f,16*u,u,1,1,1,.9f);
@@ -111,6 +112,7 @@ static void draw(){
         lsmenu::text(kind==3?"PRESS USE TO GET OUT":"PRESS USE TO GO BACK IN",w*.5f,30*u,u*.7f,1,1,1,.8f);
     }
     if(left>=0){char s[48];snprintf(s,sizeof(s),"EVERYONE'S OUT - LEAVING IN %d",(left+59)/60);lsmenu::text(s,w*.5f,(kind||now?44:16)*u,u,1,.85f,.3f,.95f);}
+    if(toast)lsmenu::text(lsnet::toast,w*.5f,(left>=0?58:kind||now?44:16)*u,u*.8f,1,.6f,.45f,.95f);
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
 }
 }
@@ -245,8 +247,37 @@ static void install(){ // _base_render's call of _game_draw_things
 }
 static void ls_rings_install(){lsrings::install();}
 // The lobby before a shared run (ls_net.h lobby_tick): one line in the middle of the title for everyone: what we're waiting for, or the countdown.
+// While this copy waits for someone's pads (ls_net.h frame_end), after a second: this frame dimmed, who we're waiting
+// for, shown at once (the frame then isn't shown again). k: the seat, -1 unknown.
+static void ls_wait_draw_impl(int k){
+    if(!lockstep::game_window)return;
+    uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
+    eventvote::load_paint();eventvote::dice::solid=eventvote::particles+63;
+    const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
+    eventvote::dice::rect(0,0,w,h,0,0,0,.55f);
+    char s[64];if(k>=0)snprintf(s,sizeof(s),"WAITING FOR PLAYER %d...",k+1);else snprintf(s,sizeof(s),"WAITING FOR THE OTHERS...");
+    lsmenu::text(s,w*.5f,h*.5f-10*u,u*1.5f,1,.85f,.3f,1);
+    lsmenu::text(k==0||!hosting?"(the host's connection is slow or lost)":"(their connection is slow or lost: if it doesn't come back, the run goes on without them)",w*.5f,h*.5f+8*u,u*.7f,1,1,1,.85f);
+    memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
+    lockstep::real_swap_window(lockstep::game_window);lockstep::skip_next_swap=true;
+    char t[80];snprintf(t,sizeof(t),"lockstep net: frame %u: showing \"waiting for player %d\"",lockstep::clock_state.frame,k+1);log_line(t);
+}
+static bool ls_wait_draw_set=(lsnet::ls_wait_draw=ls_wait_draw_impl,true);
+// why the last run ended early (lsnet::left_note), on the title for a while after it
+static uint64_t note_until;
+static void ls_note_draw(){
+    if(!at_title()||!lsnet::left_note||GetTickCount64()>note_until)return;
+    {static const char *logged;if(logged!=lsnet::left_note){logged=lsnet::left_note;char t[160];snprintf(t,sizeof(t),"lockstep: on the title: %s",logged);log_line(t);}}
+    uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
+    const float w=FN(0x404e00,float,void)(),u=*(float*)0x4d14ac;
+    eventvote::load_paint();eventvote::dice::solid=eventvote::particles+63;
+    eventvote::dice::rect(0,6*u,w,16*u,0,0,0,.6f);
+    lsmenu::text(lsnet::left_note,w*.5f,10*u,u,1,.55f,.45f,1);
+    memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
+}
 static void ls_lobby_draw(){
     if(!at_title())return;
+    ls_note_draw();
     // (the ready mark is the seat's paint tag on its card: party_game.h card)
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),h=FN(0x404e20,float,void)(),u=*(float*)0x4d14ac;
@@ -265,3 +296,5 @@ static void ls_lobby_draw(){
     memcpy((void*)0x4d10c0,saved,sizeof(saved));FN(0x47c7d0,void,void)();
 }
 static void ls_pointer_restore(){lspointer::give_back();}
+static void ls_note_overlay(){ls_note_draw();}
+static void ls_note_from_now(){note_until=GetTickCount64()+30000;}

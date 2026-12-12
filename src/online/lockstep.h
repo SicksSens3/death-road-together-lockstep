@@ -127,6 +127,7 @@ inline bool display_locked;inline void display_unlock_if_done(); // (the display
 // Set from the sync until the next frame end: the rest of the game's current update batch is skipped (its length
 // came from this copy's real clock, before the sync). See install_batch_skip.
 inline volatile uint8_t skip_batch;
+inline bool skip_next_swap;
 inline void __cdecl hook_swap_window(void *window){
     game_window=window;
     auto &c=clock_state;
@@ -137,13 +138,17 @@ inline void __cdecl hook_swap_window(void *window){
         // pace to 60 a second from the start
         LARGE_INTEGER now;QueryPerformanceCounter(&now);
         int64_t due=c.t0.QuadPart+int64_t(c.frame)*c.freq.QuadPart/60;
+        // far behind our own schedule (this PC froze: a long load, a stall): pace on from now instead of rushing the
+        // missed frames through, which only runs into the others' inputs and stutters until it has caught up
+        if(now.QuadPart-due>c.freq.QuadPart/10){c.t0.QuadPart+=now.QuadPart-due;due=now.QuadPart;}
         while(now.QuadPart<due){
             int64_t ms=(due-now.QuadPart)*1000/c.freq.QuadPart;
             Sleep(ms>1?DWORD(ms-1):0);QueryPerformanceCounter(&now);
         }
     }
     else local_frame();
-    real_swap_window(window);
+    if(skip_next_swap)skip_next_swap=false; // (this frame is on screen already: shown while we waited, ls_menu.h)
+    else real_swap_window(window);
     if(c.active)pin_fpu();
 }
 
