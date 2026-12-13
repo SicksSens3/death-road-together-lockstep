@@ -12,11 +12,13 @@ static const char *const kind_name[4]={"none","edge","door","car"};
 constexpr uint32_t CountFrames=180,HoldFrames=30,RearmFrames=20;
 // hidden while safe: nocollide, nopick, unseen, invisible, noshadow, no_hit, no_do_damage, no_shoot (THING bytes)
 static const int Flag[8]={0x0d,0x11,0x12,0x13,0x14,0x27a,0x27b,0x27d};
-struct Seat{uint8_t kind;bool armed,want_out;uint32_t since,touch;uint8_t room,flags[8];float pin[2],back[2],hist[32][2];float sx,sy;lockstep::Pad last;bool was_in_car,stay;uint32_t press_use;};
+struct Seat{uint8_t kind;bool armed,want_out;uint32_t since,touch;uint8_t room,flags[8];float pin[2],back[2],hist[32][2];float sx,sy;lockstep::Pad last;bool was_in_car,stay;uint32_t press_use,push;float push_dir[2];};
 static Seat seat[4];static uint32_t frame,countdown_at,walk,location,car_walk;static bool installed; // walk: walking frames this location (tests)
 static void log_safe(const char *s){char t[200];snprintf(t,sizeof(t),"lockstep safe: frame %u: %s",frame,s);log_line(t);}
 static uint8_t *thing_of(int k){return (uint8_t*)uintptr_t(seat_slot(k));}
-static bool alive(const uint8_t *t){return t&&*(const int*)(t+0x254)>0;}
+// _human_is_dead: a survivor's character's health (+0x140) at 0 (their +0x254 is only "above 1 health": 0 while they
+// bleed at 1, counted down below)
+static bool alive(const uint8_t *t){return t&&!FN(0x45d0f0,int,const uint8_t*)(t);}
 static bool walking(){return state()==0x4d1400;}
 static const bool off=getenv("DRTC_LS_NO_SAFE")!=nullptr; // (TEST ONLY: the game's own exits, as before)
 static const bool no_exit=getenv("DRTC_LS_TEST_NO_EXIT")!=nullptr; // (TEST ONLY: no exit works; everyone stays)
@@ -125,6 +127,7 @@ static void pads(uint32_t f,lockstep::Pad *in){
         if(p.buttons&(1u<<13))sx=-1;if(p.buttons&(1u<<14))sx=1;if(p.buttons&(1u<<11))sy=-1;if(p.buttons&(1u<<12))sy=1;
         s.sx=sx;s.sy=sy;
         if(s.press_use){s.press_use--;in[k]=lockstep::Pad{};if((s.press_use/8)&1)in[k].buttons|=1u;} // (TEST ONLY: DRTC_LS_TEST_SAFE "seat u")
+        if(s.push&&walking()){s.push--;in[k]=lockstep::Pad{};in[k].axes[0]=int16_t(s.push_dir[0]*32000);in[k].axes[1]=int16_t(s.push_dir[1]*32000);} // (TEST ONLY: DRTC_TEST_DOOR_WALK)
         if(s.kind&&running()&&walking()){
             static const bool scripted=getenv("DRTC_LS_TEST_SAFE")!=nullptr; // (TEST ONLY: the bots press USE at random)
             if(!scripted&&pressed(p,s.last,1u<<0)&&f-s.since>=HoldFrames)s.want_out=true;
@@ -158,6 +161,34 @@ static void test(){
         }
         q=strchr(q,',');if(q)q++;
     }
+}
+// TEST ONLY: DRTC_TEST_DOOR_WALK="[L.]F,seat[:nth][,...]": at walking frame F of location L (default 0), that seat stands just
+// inside the nearest door of their room and walks into it for 2 s
+static bool door_walk(int k,int nth){ // (false: not yet, still in the car; nth: 0 the nearest door, 1 the next...)
+    auto t=thing_of(k);if(!t)return true;if(*(uint16_t*)(t+0x54))return false;
+    const int keep=FN(0x47d2e0,int,int)(t[4]),w=FN(0x47d580,int,void)(),h=FN(0x47d590,int,void)();
+    float px,py;memcpy(&px,t+0x2c,4);memcpy(&py,t+0x30,4);
+    int dir=-1,bx=0,by=0,to=0,linked=0;float best=1e30f;
+    int taken[8][2],ntaken=0; // (the nearer doors passed over: their tiles and the tiles beside them)
+    for(int pass=0;pass<=nth;pass++){
+    if(pass){if(dir<0||ntaken==8)break;taken[ntaken][0]=bx;taken[ntaken++][1]=by;dir=-1;best=1e30f;}
+    for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+        bool near_taken=false;for(int j=0;j<ntaken;j++)if(std::abs(x-taken[j][0])<=2&&std::abs(y-taken[j][1])<=2)near_taken=true;
+        if(near_taken)continue;
+        auto tile=FN(0x47d730,uint8_t*,int,int)(x,y);
+        if(!tile||!(tile[0]==15||(tile[0]==16&&int8_t(tile[0xe8])<=0)))continue;
+        if(tile[0xfa]==0&&*(uint16_t*)(tile+0xfc)&&rd(0x9dfbec))continue; // (a door out of a location with no outside: an exit)
+        float d=(x*16+8-px)*(x*16+8-px)+(y*16+8-py)*(y*16+8-py);
+        if(d<best){best=d;bx=x;by=y;dir=tile[0xfb]&3;to=tile[0xfa];linked=*(uint16_t*)(tile+0xfc)!=0;}
+    }
+    }
+    FN(0x47d2e0,int,int)(keep);
+    char m[160];
+    if(dir<0){snprintf(m,sizeof(m),"test: no door in room %d for player %d",t[4],k+1);log_safe(m);return true;}
+    const float *d=(const float*)0x4d6e60+2*dir;float p[2]={bx*16+8-d[0]*24,by*16+8-d[1]*24};
+    memcpy(t+0x2c,p,8);memcpy(t+0x20,p,8);memset(t+0x38,0,8);seat[k].push=120;seat[k].push_dir[0]=d[0];seat[k].push_dir[1]=d[1];
+    snprintf(m,sizeof(m),"test: player %d walks into the door at tile %d,%d of room %d (to room %d%s, dir %d)",k+1,bx,by,t[4],to,linked?"":", not made yet",dir);log_safe(m);
+    return true;
 }
 static void leave(){
     bool car=false,edge=false;int out=-1;
@@ -197,6 +228,26 @@ static void step(uint32_t f){
             for(int j=0;j<lsnet::players&&j<4;j++)if(auto t=thing_of(j)){float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);n+=snprintf(m+n,sizeof(m)-n," | p%d room %d %.1f,%.1f",j+1,t[4],x,y);}
             log_safe(m);}
     }
+    if(static const char *dw=getenv("DRTC_TEST_DOOR_WALK");dw) // TEST ONLY (door_walk)
+        for(const char *q=dw;q&&*q;){int L=0,F=atoi(q);const char *c=strchr(q,',');if(!c)break;int k=atoi(c+1)-1;
+            if(const char *d=strchr(q,'.');d&&d<c){L=atoi(q);F=atoi(d+1);}
+            static uint32_t done[4]={~0u,~0u,~0u,~0u}; // (the location each seat's walk was done in)
+            const char *nx=strchr(c+1,',');const char *col=strchr(c+1,':');const int nth=col&&(!nx||col<nx)?atoi(col+1):0;
+            if(int(location)==L&&int(walk)>=F&&k>=0&&k<4&&done[k]!=location&&door_walk(k,nth))done[k]=location;
+            q=strchr(c+1,',');if(q)q++;}
+    if(static const char *hu=getenv("DRTC_TEST_HURT");hu) // TEST ONLY: "L.F,seat,damage[/...]": _human_hit at walking frame F of location L
+        for(const char *q=hu;q&&*q;){int L=0,F=0,k=0,d=0;
+            if(sscanf(q,"%d.%d,%d,%d",&L,&F,&k,&d)==4&&int(location)==L&&int(walk)==F&&k>=1&&k<=4)if(auto t=thing_of(k-1)){
+                FN(0x45dab0,void,uint8_t*,int)(t,d);char m[120];snprintf(m,sizeof(m),"test: player %d hit for %d in room %d: health %d",k,d,t[4],FN(0x45c800,int,const uint8_t*)(t));log_safe(m);}
+            q=strchr(q,'/');if(q)q++;}
+    for(int k=0;k<4;k++)if(seat[k].push&&seat[k].push%10==0)if(auto t=thing_of(k)){ // TEST ONLY: where a walk into a door goes
+        float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);char m[160];
+        snprintf(m,sizeof(m),"test: door walk p%d at %.1f,%.1f room %d stick %.2f,%.2f (%u left) view %d lead %d",k+1,x,y,t[4],*(float*)(t+0x16c),*(float*)(t+0x170),seat[k].push,*(int*)0x9d6294,leader()+1);log_safe(m);}
+    if(static const char *rl=getenv("DRTC_TEST_ROOM_LOG");rl&&walk%60==0){ // TEST ONLY: where everyone is, every second
+        char m[480];int n=snprintf(m,sizeof(m),"test: rooms: view %d (of %d) lead %d",*(int*)0x9d6294,*(int*)0x9e04e0,leader()+1);
+        for(int j=0;j<lsnet::players&&j<4;j++)if(auto t=thing_of(j)){float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);n+=snprintf(m+n,sizeof(m)-n," | p%d room %d %.0f,%.0f health %d swaps %u",j+1,t[4],x,y,FN(0x45c800,int,const uint8_t*)(t),lsrooms::swaps[j]);lsrooms::swaps[j]=0;}
+        n+=snprintf(m+n,sizeof(m)-n," | here: room %d, sounds muted %u, particles hidden %u",lsrooms::my_room(),lsrooms::muted,lsrooms::hid);lsrooms::muted=lsrooms::hid=0;
+        log_safe(m);}
     {static const bool ts=getenv("DRTC_LS_TEST_SAFE")!=nullptr;if(ts){eval_kept("mission.vehicle@");if(lsnet::vm_pop())car_walk++;}} // (TEST ONLY: "v250" = 250 walking frames with the car there)
     test();
     int players=std::min(lsnet::players,4);

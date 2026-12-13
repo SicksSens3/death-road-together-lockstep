@@ -12,6 +12,8 @@ static void ls_sync_take(uint32_t f);static void ls_sync_split(int k,uint32_t f)
 static void ls_sync_receive(int from,const uint8_t *b,size_t n);static void ls_sync_reset();
 static void ls_safe_pads(uint32_t f,lockstep::Pad *in);static void ls_safe_step(uint32_t f);static int ls_safe_kind(int k); // ls_safe.h: exits are safe zones
 static void ls_safe_reset();static void ls_safe_install();static int ls_safe_left();static bool ls_safe_link(uint8_t *t,void *tile);static bool ls_safe_player(uint8_t *t);
+static bool ls_rooms_draw(const uint8_t *t);static void ls_rooms_draw_begin(const uint8_t *mine);static void ls_rooms_draw_end(); // ls_rooms.h: separate rooms
+static void ls_rooms_install();static void ls_rooms_reset();static bool ls_rooms_dead(const uint8_t *t);
 static void ls_sync_fix_point(uint32_t f,bool marked);static void ls_sync_mark(lockstep::Pad &pad,uint32_t g);
 namespace lsnet {
 // Input delay (frames): each player's pads go into the frame `delay` ahead of the one they are pressed in. Each copy
@@ -427,7 +429,7 @@ static void begin(){ // at the sync, every copy
     for(int k=1;k<players&&k<4;k++)if(!(human_mask&(1u<<k)))left_at[k]=1; // (no player in that seat: gone from the start)
     matched=mismatched=0;waited_ms=0;hitches=0;
     memset(host_hash_frame,0xff,sizeof(host_hash_frame));memset(guest_hash_frame,0xff,sizeof(guest_hash_frame));
-    ls_vote_reset();ls_menu_reset();ls_sync_reset();ls_safe_reset();
+    ls_vote_reset();ls_menu_reset();ls_sync_reset();ls_safe_reset();ls_rooms_reset();
     regrouping=saved_now=regroup_seen=false;if(hosting)for(int k=0;k<4;k++)run_id[k]=seats[k].id;
     join_prompt(false);
     // game statics a fresh boot has at 0 but a run leaves behind (each copy ends a run differently): the zombie wave
@@ -909,11 +911,11 @@ static bool ls_net_loading(){return lsnet::loading;}
 static void ls_pointer_restore(); // ls_menu.h
 static void ls_net_frame_hook(uint32_t f){ls_pointer_restore();lsnet::frame_hook(f);ls_net_mode=true;ls_experiment_frame(f);} // (+ the test logs and tools)
 static void ls_rings_install(); // ls_menu.h
-static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install();ls_safe_install();}
+static void ls_net_begin(){lsnet::loading=false;lsnet::begin();ls_rings_install();ls_safe_install();ls_rooms_install();}
 // Each player's own camera, and their own survivor drawn ahead (drawing only). The game's camera (_camera 0xa10340)
 // is part of the simulation (which zombies are on screen, spawns, room links), so it stays the shared one; while the
-// room is drawn it is swapped for this player's own camera on their survivor, and put back right after. Every human
-// is always in the same room, so only the position inside it differs.
+// room is drawn it is swapped for this player's own camera on their survivor, and put back right after. A player in
+// a room other than the shown one (ls_rooms.h: anyone takes doors) gets that room drawn, with its map and lighting.
 // Latency hiding: our pads take effect `delay` frames after they are pressed, so our survivor is drawn where those
 // pads (already sent, not applied yet) will take it. The game's walking has momentum: each frame the speed moves part
 // of the way to where the stick points (v += a*stick - b*v; measured: b about 0.1, top speed a/b about 0.9 a frame,
@@ -951,7 +953,11 @@ static void stick(const lockstep::Pad &p,float out[2]){
 static uint8_t *mine(){
     if(!lsnet::active||lsnet::over||lsnet::me<0||lsnet::me>3)return nullptr;
     auto t=*(uint8_t**)uintptr_t(0x9e20e8+4*lsnet::me);
-    return t&&t[4]==*(uint8_t*)0x9d6294&&!ls_safe_kind(lsnet::me)?t:nullptr; // (safe: the shared camera, on whoever leads)
+    if(!t||!(t[4]==*(uint8_t*)0x9d6294||ls_rooms_draw(t))||ls_safe_kind(lsnet::me))return nullptr; // (safe: the shared camera, on whoever leads)
+    static const uint8_t *fell;static uint64_t fell_at; // (dead: 2 s on where they fell, then the shared camera, as when safe)
+    if(!ls_rooms_dead(t)){fell=nullptr;return t;}
+    const uint64_t now=GetTickCount64();if(fell!=t){fell=t;fell_at=now;}
+    return now-fell_at<2000?t:nullptr;
 }
 static void fit(float s,float v0,float v1){ // one sample: v1 - v0 = a*s - b*v0
     float d=v1-v0;
@@ -998,7 +1004,7 @@ static void update(uint8_t *t,uint32_t frame){
     for(int a=0;a<2;a++)shown_lead[a]+=(lead[a]-shown_lead[a])*.5f;
 }
 static void begin(){
-    swapped=false;moved=nullptr;auto t=mine();if(!t){have=false;return;}
+    swapped=false;moved=nullptr;auto t=mine();if(!t){have=false;ls_rooms_draw_begin(nullptr);return;}
     const uint32_t frame=lockstep::clock_state.frame;
     if(frame!=last_frame||t!=last_thing)update(t,frame);
     float tx,ty;memcpy(&tx,t+0x2c,4);memcpy(&ty,t+0x30,4);
@@ -1010,12 +1016,15 @@ static void begin(){
         char m[240];snprintf(m,sizeof(m),"test: view f %u real %.2f %.2f drawn %.2f %.2f cam %.2f %.2f ang %.3f gain %.3f %.3f pend %u applied %u ax %d %d %d %d b %x lead %.2f %.2f blk %d %d",
             frame,rx,ry,tx,ty,x,y,ang,ka,kb,lsnet::sent_to-frame,lsnet::applied,p.axes[0],p.axes[1],p.axes[2],p.axes[3],p.buttons&0x1fffff,lead[0],lead[1],blocked[0],blocked[1]);log_line(m);
     }
+    static uint8_t room;if(t[4]!=room){room=t[4];have=false;}
     if(!have||std::fabs(tx-x)>400||std::fabs(ty-y)>400){x=tx;y=ty;have=true;} // a new room or a respawn: no slide
     else{x+=(tx-x)*.18f;y+=(ty-y)*.18f;}
     memcpy(saved,(void*)0xa10340,sizeof(saved));
     memcpy((void*)0xa10340,&x,4);memcpy((void*)0xa10344,&y,4);swapped=true;
+    ls_rooms_draw_begin(t);
 }
 static void end(){
+    ls_rooms_draw_end();
     if(moved)memcpy(moved+0x2c,real,8);moved=nullptr;
     if(swapped)memcpy((void*)0xa10340,saved,sizeof(saved));swapped=false;
 }

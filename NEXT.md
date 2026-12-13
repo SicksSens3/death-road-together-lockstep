@@ -1,5 +1,50 @@
 # Where we left off
 
+**2026-12-13: separate rooms, unreleased (branch sicks/lockstep-v2).** The owner asked: anyone goes into any room on
+their own, nobody tied to P1. Done in src/online/ls_rooms.h (DRTC_LS_ONE_ROOM=1: the game's own way).
+- How: every room is simulated every frame anyway (_game_update_things). While a non-leader player's own survivor is
+  updated, and while a thing in a room other than the shown one that a player is in is updated, that player is made
+  the leader for the update: _leader 0x9e223c, the leader's character 0x9e2238 (else _human_update hands the leader
+  slot back to the old leader's survivor), _game.view 0x9d6294, the camera. All put back right after. It hooks in
+  through mission_game.h's with_owner (actor_event, thing_timer, follow_link), which now has a lockstep branch first.
+  Doors then work the game's own way for anyone: the room behind is made, its leave/enter scripts run. It reads only
+  synced state at the same points of the frame, so it is the same frame on every copy.
+- The door's room switch (call at 0x454c44 in _game_follow_link -> switch_map): in a swap the game's own switch runs,
+  then the shown room's particles and lighting go back.
+- Drawing: each PC draws its own player's room (lsview -> draw_begin swaps view, _map_select and lighting for the
+  draw). Lighting = all of _game_update_lighting's state (0x9d62b8..+0xb8, and _timelight 0x7d1d40..0x7d2000 with
+  the time-of-day keys _tl), kept per room when the game sets it, worked out for the time now when drawn. Checked: a
+  non-leader's interior gets the same numbers as the leader's native interior at the same moment.
+- Fixed on the way: the light cache first missed _tl, so a non-leader's door left the street lit with that room's
+  keys. Dynamic light (flashlights, fire, car lights) is cleared each frame only in the shown room (0x457649
+  _map_reset_dynamic_light on _curmap), so lights piled up in other rooms (lit flat). reset_lights clears every
+  player's room too (drawing only, nothing in the simulation reads it).
+- Sounds and particles: each PC hears and sees only the room it draws. Particles are tagged with the shown room when
+  made (0x41f5b4/0x41f8c0 -> _particle_new) and other rooms' are skipped while drawing. Sounds are tagged with the room
+  of the thing whose update made them (0x4090cd/0x40911b -> _new_effect_ex); other rooms' new sounds go silent at the
+  walking frame's _sound_effects_post_all (0x4577d2).
+- Health: a survivor's +0x254 is NOT alive/dead. _human_add_health sets it to (health > 1); it counts down while
+  they bleed at 1 health. Dead = _human_is_dead 0x45d0f0 (character +0x140 <= 0). ls_safe's alive() used +0x254, so a
+  bleeding player counted as dead ("everyone living is safe" could go without them); in rooms the game's follower AI
+  then pulled them to the leader. alive() and roaming() use _human_is_dead now.
+- A dead player sees where they fell for 2 s, then the shared camera (as when safe).
+- Known limits: rain is spawned only while the shown room is outdoors (_map_selected()==0 at 0x457c7c, using the game
+  RNG, so it can't be done per PC): a player on the street sees no rain while the leader is indoors. Sound volume
+  inside a room is still relative to the shared camera. Event screens show the shared view.
+- Tests, all 0 splits: 2 players (P2 into the store, later P1 into rooms 2 and 4: lighting numbers match); 3 players
+  in 3 rooms at once; the lead passing to a player in another room (the view follows); leaving a location with
+  players in different rooms (moved to the leader's room); death in a room nobody watches (the body stays, the dead
+  player then watches the leader); bleeding in a room (stays in control); bots wandering through doors on their own;
+  lobby -> new run -> safe -> car regression.
+- Test switches (TEST ONLY): DRTC_TEST_DOOR_WALK="[L.]F,seat[:nth][,...]" (that seat walks into its nth nearest door
+  at walking frame F of location L; waits until out of the car; the push pauses while a menu is up),
+  DRTC_TEST_ROOM_LOG=1 (every second: view, lead, each player's room, position, health and swaps, sounds muted,
+  particles hidden; every 2 s per PC: the lighting it draws with), DRTC_TEST_HURT="L.F,seat,damage[/...]" (_human_hit).
+- Bench recipe (3 copies, ~190 s): 1:DRTC_LS_NET_START=25000, 1:DRTC_LS_NET_PLAYERS=3, 1:DRTC_LS_FIXTURE=<fixtures4>;
+  every copy DRTC_LS_BOT=1, DRTC_LS_TEST_SAFE=0.200:1,0.200:2,0.200:3,1.1:1n,1.1:2n,1.1:3n (on to location 1, a
+  street with a store, walking from frame ~4748), DRTC_TEST_DOOR_WALK=1.300,2,1.300,3:1, DRTC_TEST_ROOM_LOG=1. Bots
+  open the car menu at random (shared, as before). Screenshot "t" times run a few seconds ahead of the log's ticks.
+
 **2026-12-12: v0.6.12 released** (zip sha256 5b9e069f55155e64999161fc929148606c0f4a2267ac7bb048cb517eb43100dd), on the owner's go. Fast Text with different settings per PC still untested.
 
 **2026-12-12 (later), still unreleased, branch sicks/lockstep-v2.** Stopped here on the owner's request.

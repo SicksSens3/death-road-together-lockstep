@@ -1221,6 +1221,7 @@ static void eval_local(const char *word);
 static void update_tick(){update::tick();}
 #include "filecheck.h" // CHECK GAME FILES
 #include "party_game.h"
+#include "ls_rooms.h" // lockstep: anyone goes into any room
 #include "mission_game.h"
 #include "vote_game.h"
 #include "ls_vote.h" // lockstep votes and dice
