@@ -19,6 +19,9 @@ struct Bind{int32_t mode,key;};
 static uint8_t own[Bytes],run[Bytes];static uint32_t own_a4;static bool swapped;
 constexpr uintptr_t FastText=0xa10398; // _settings+0x18 (the options' Fast Text): the host's in a run, see lsnet::run_fast_text
 static int32_t own_fast;
+// TEST ONLY: DRTC_TEST_FAST_TEXT=0|1: this PC's options say so (the host's goes out in GO); DRTC_TEST_FAST_TEXT_OWN=1:
+// the old way, each PC types at its own setting in the run
+static void test_fast(){if(const char *f=getenv("DRTC_TEST_FAST_TEXT"))*(volatile int32_t*)FastText=atoi(f)?1:0;}
 static const Bind &bind(const uint8_t *t,int p,int c,int s){return *(const Bind*)(t+p*Stride+c*32+s*8);}
 static void dump(const char *what,const uint8_t *t){
     for(int p=0;p<4;p++){
@@ -41,7 +44,8 @@ static void enter(){
     memcpy(own,(void*)Table,Bytes);own_a4=*(volatile uint32_t*)0xa103a4;
     if(!getenv("DRTC_TEST_OLD_BINDS"))((void(__cdecl*)())uintptr_t(0x478510))(); // _main_controls_setup_default_mappings (TEST ONLY switch: the old way, each PC's own table)
     memcpy(run,(void*)Table,Bytes);swapped=true;
-    own_fast=*(volatile int32_t*)FastText;*(volatile int32_t*)FastText=lsnet::run_fast_text?1:0;
+    test_fast();own_fast=*(volatile int32_t*)FastText;
+    if(!getenv("DRTC_TEST_FAST_TEXT_OWN"))*(volatile int32_t*)FastText=lsnet::run_fast_text?1:0;
     if((own_fast!=0)!=lsnet::run_fast_text){char m[96];snprintf(m,sizeof(m),"lockstep input: Fast Text %s for the run (the host's; this PC's is %s)",lsnet::run_fast_text?"on":"off",own_fast?"on":"off");log_line(m);}
     memset((void*)uintptr_t(0x951ec0),0,0x69); // (keys held before the sync: the game's key states, all up)
     if(getenv("DRTC_TEST_BINDS")){ // TEST ONLY: which keys the game's key ids are
@@ -159,4 +163,4 @@ static void test_save(uint32_t f){
 }
 }
 static void ls_input_enter(){lsinput::enter();}
-bool lsnet::own_fast_text(){return *(volatile int32_t*)lsinput::FastText!=0;} // (the host's own, before GO)
+bool lsnet::own_fast_text(){lsinput::test_fast();return *(volatile int32_t*)lsinput::FastText!=0;} // (the host's own, before GO)

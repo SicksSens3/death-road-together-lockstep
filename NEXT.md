@@ -1,5 +1,46 @@
 # Where we left off
 
+**2026-12-13 (later): each player's own screen finished; splits in heavy rain heal now. Unreleased (sicks/lockstep-v2).**
+- Splits that never healed (the important one). A heavy-rain test (DRTC_TEST_RAIN=3) split once at frame 4938 and
+  stayed split: a correction every 65 frames, split again each time. Cause: the particles' update (_particles_update,
+  in the game's update) draws from the game's RNG (rain splashing near someone, smoke, blood and guts bits, kicked
+  things). Once the copies differ at all, their pools differ, and those draws push the game's numbers apart again
+  after every correction (ls_sync copies things and the RNG, not particles). Reproduced: DRTC_TEST_PNUDGE=4900 on one
+  copy (50 rain drops moved 1 px) with the old way (DRTC_TEST_PARTICLES_GAME_RNG=1): split at 4929, never healed
+  (2237 split frames by 7200). Fix (lockstep.h install_particle_rng): the three _particles_update calls (0x47d180,
+  0x46dae7, 0x487dfc) run on their own RNG word, the same seed on every copy at the sync. The same nudge now: 0
+  splits. A nudged thing in heavy rain (DRTC_TEST_NUDGE=4500): corrected at 4504, 4 split frames, in sync after.
+- Particles are simulation state but stay identical while the copies agree. DRTC_TEST_PDUMP: pools byte-identical at
+  13 frames in heavy rain. DRTC_TEST_PDRAW (pool hashed before and after each draw; a particle made while drawing or
+  off the game's thread): the draw only stamps +008 (the tick it was drawn; only the draw reads it), nothing made.
+  Particle updates touch only particles, sounds, tile decals (_game_debris_try_drop) and _gnome_generic_explosion
+  (particles and a sound only).
+- The first split's own cause is still unknown (one heavy-rain run in about six). Ruled out: window size (the display
+  lock keeps the game at 1280x720 on every copy), drawing, window events (the game acts only on focus and resize),
+  the audio thread's RNG use (_babble_effect only reads the word, _dice is script-only). With the fix it heals.
+- Leaving: lsnet::left_at[k] is set when the Leave arrives, to a frame still ahead, so for a few frames some copies
+  knew and others didn't. ls_safe's present() (who counts for safe/lead), ls_rooms' roaming() and sound volume, and
+  seats_frame read it as a flag; they now ask lsnet::gone(k, a frame every copy has the pads for). Test: 3 players in
+  separate rooms, copy 3 dies (DRTC_TEST_CRASH=5200) alone in room 1: dropped at 5204, the other two 0 splits to 7200.
+- Sound volume per player: _thing_vol 0x44fb00 and _pos_vol 0x44fb70 give how loud a spot is at the nearest living
+  player in its room (or the camera), the same on every copy (synced positions only), so a fight near any player is
+  made, not only near the leader's camera. Each PC then turns each new sound to its own screen at the walking frame's
+  _sound_effects_post_all (its own volume over the shared one, up to x4).
+- Camera shake and the red death flash per PC: _main_rumble_camera 0x477870 keeps the game's shake numbers as they
+  were (the camera's jitter draws from the game's RNG) and also adds to this PC's own shake when it is its player's
+  (or its room's); lsview adds that to its own camera. The flash (0x9d629c) shows on the dying player's PC only.
+- Rain for a player outdoors while the leader is indoors: the game spawns rain only while the shown room is outdoors.
+  Now, at the walking frame's sound post on every copy alike, if the lowest-seat roaming player is in room 0 and the
+  shown room isn't, the game's own rule and count spawn drops around that player (view, map and camera swapped for
+  _rain_particle 0x445d30). Screenshot: leader in the store, P2 on the street in heavy rain. Limits: those drops'
+  splash sounds are silent (pos_vol is 0 off the shown map); one outdoor player gets rain around them.
+- Fast Text with different settings per PC (host on, guest off): 31 votes, 5 locations, 0 splits.
+- Test switches (TEST ONLY): DRTC_TEST_RAIN=v (the weather's rain every walking frame), DRTC_TEST_PNUDGE=frame,
+  DRTC_TEST_PARTICLES_GAME_RNG=1, DRTC_TEST_PDUMP="F/F..." with DRTC_TEST_PDUMP_DIR, DRTC_TEST_PDRAW=1,
+  DRTC_TEST_FAST_TEXT=0|1, DRTC_TEST_FAST_TEXT_OWN=1. ls_safe's log lines can be 600 characters.
+- Regression after the RNG change (runs now go other ways than before, the same on every copy): 3 players in
+  separate rooms, 0 splits to 10200; lobby -> run -> safe door and edges -> locations 1 and 2 -> car, 0 splits to 10200.
+
 **2026-12-13: separate rooms, unreleased (branch sicks/lockstep-v2).** The owner asked: anyone goes into any room on
 their own, nobody tied to P1. Done in src/online/ls_rooms.h (DRTC_LS_ONE_ROOM=1: the game's own way).
 - How: every room is simulated every frame anyway (_game_update_things). While a non-leader player's own survivor is
@@ -28,9 +69,7 @@ their own, nobody tied to P1. Done in src/online/ls_rooms.h (DRTC_LS_ONE_ROOM=1:
   bleeding player counted as dead ("everyone living is safe" could go without them); in rooms the game's follower AI
   then pulled them to the leader. alive() and roaming() use _human_is_dead now.
 - A dead player sees where they fell for 2 s, then the shared camera (as when safe).
-- Known limits: rain is spawned only while the shown room is outdoors (_map_selected()==0 at 0x457c7c, using the game
-  RNG, so it can't be done per PC): a player on the street sees no rain while the leader is indoors. Sound volume
-  inside a room is still relative to the shared camera. Event screens show the shared view.
+- Known limits: event screens show the shared view. (Rain outdoors and sound volume: done later the same day, above.)
 - Tests, all 0 splits: 2 players (P2 into the store, later P1 into rooms 2 and 4: lighting numbers match); 3 players
   in 3 rooms at once; the lead passing to a player in another room (the view follows); leaving a location with
   players in different rooms (moved to the leader's room); death in a room nobody watches (the body stays, the dead

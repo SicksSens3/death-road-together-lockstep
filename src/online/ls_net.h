@@ -13,7 +13,7 @@ static void ls_sync_receive(int from,const uint8_t *b,size_t n);static void ls_s
 static void ls_safe_pads(uint32_t f,lockstep::Pad *in);static void ls_safe_step(uint32_t f);static int ls_safe_kind(int k); // ls_safe.h: exits are safe zones
 static void ls_safe_reset();static void ls_safe_install();static int ls_safe_left();static bool ls_safe_link(uint8_t *t,void *tile);static bool ls_safe_player(uint8_t *t);
 static bool ls_rooms_draw(const uint8_t *t);static void ls_rooms_draw_begin(const uint8_t *mine);static void ls_rooms_draw_end(); // ls_rooms.h: separate rooms
-static void ls_rooms_install();static void ls_rooms_reset();static bool ls_rooms_dead(const uint8_t *t);
+static void ls_rooms_install();static void ls_rooms_reset();static bool ls_rooms_dead(const uint8_t *t);static void ls_rooms_shake(float &x,float &y);
 static void ls_sync_fix_point(uint32_t f,bool marked);static void ls_sync_mark(lockstep::Pad &pad,uint32_t g);
 namespace lsnet {
 // Input delay (frames): each player's pads go into the frame `delay` ahead of the one they are pressed in. Each copy
@@ -557,7 +557,7 @@ static void seats_frame(uint32_t f){
     auto team_count=(int(__cdecl*)(int,int))uintptr_t(0x4b4830);auto team_at=(int(__cdecl*)(int,int))uintptr_t(0x4b48d0);
     if(team_count(1,1)<=0)return;
     for(int k=1;k<players&&k<4;k++){
-        if(seat_slot(k)||left_at[k])continue;
+        if(seat_slot(k)||gone(k,f+1))continue; // (gone(): left_at may already hold a frame still ahead on this copy only)
         auto owned=[&](int c){for(int j=0;j<4;j++){uint32_t t=seat_slot(j);if(t&&int(rd(t+0x148))==c)return true;}return false;};
         int c=-1,best=0;for(int i=0;i<4;i++){int x=team_at(i,1);if(x<=0||owned(x))continue; // (their own first, then the first free one)
             int score=want_name[k][0]&&!strcmp(name_of(x),want_name[k])?3:x==seat_char[k]?2:1;if(score>best){best=score;c=x;}}
@@ -1020,7 +1020,7 @@ static void begin(){
     if(!have||std::fabs(tx-x)>400||std::fabs(ty-y)>400){x=tx;y=ty;have=true;} // a new room or a respawn: no slide
     else{x+=(tx-x)*.18f;y+=(ty-y)*.18f;}
     memcpy(saved,(void*)0xa10340,sizeof(saved));
-    memcpy((void*)0xa10340,&x,4);memcpy((void*)0xa10344,&y,4);swapped=true;
+    {float sx=x,sy=y;ls_rooms_shake(sx,sy);memcpy((void*)0xa10340,&sx,4);memcpy((void*)0xa10344,&sy,4);}swapped=true; // (+ this PC's own shake)
     ls_rooms_draw_begin(t);
 }
 static void end(){

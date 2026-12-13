@@ -14,7 +14,7 @@ constexpr uint32_t CountFrames=180,HoldFrames=30,RearmFrames=20;
 static const int Flag[8]={0x0d,0x11,0x12,0x13,0x14,0x27a,0x27b,0x27d};
 struct Seat{uint8_t kind;bool armed,want_out;uint32_t since,touch;uint8_t room,flags[8];float pin[2],back[2],hist[32][2];float sx,sy;lockstep::Pad last;bool was_in_car,stay;uint32_t press_use,push;float push_dir[2];};
 static Seat seat[4];static uint32_t frame,countdown_at,walk,location,car_walk;static bool installed; // walk: walking frames this location (tests)
-static void log_safe(const char *s){char t[200];snprintf(t,sizeof(t),"lockstep safe: frame %u: %s",frame,s);log_line(t);}
+static void log_safe(const char *s){char t[600];snprintf(t,sizeof(t),"lockstep safe: frame %u: %s",frame,s);log_line(t);}
 static uint8_t *thing_of(int k){return (uint8_t*)uintptr_t(seat_slot(k));}
 // _human_is_dead: a survivor's character's health (+0x140) at 0 (their +0x254 is only "above 1 health": 0 while they
 // bleed at 1, counted down below)
@@ -23,7 +23,9 @@ static bool walking(){return state()==0x4d1400;}
 static const bool off=getenv("DRTC_LS_NO_SAFE")!=nullptr; // (TEST ONLY: the game's own exits, as before)
 static const bool no_exit=getenv("DRTC_LS_TEST_NO_EXIT")!=nullptr; // (TEST ONLY: no exit works; everyone stays)
 static bool running(){return !off&&lsnet::active&&!lsnet::over&&lsnet::players>=1;}
-static bool present(int k){return k<lsnet::players&&k<4&&!lsnet::left_at[k]&&alive(thing_of(k));}
+// (gone as of the next frame, whose pads every copy has by now: left_at itself is set when the Leave arrives, to a
+// frame still ahead, so some copies would know a few frames before others)
+static bool present(int k){return k<lsnet::players&&k<4&&!lsnet::gone(k,frame+1)&&alive(thing_of(k));}
 static int leader(){int i=int(rd(0x9e223c));return i>=0&&i<4?i:0;}
 static void set_leader(int k){
     auto t=thing_of(k);if(!t)return;
@@ -235,6 +237,13 @@ static void step(uint32_t f){
             const char *nx=strchr(c+1,',');const char *col=strchr(c+1,':');const int nth=col&&(!nx||col<nx)?atoi(col+1):0;
             if(int(location)==L&&int(walk)>=F&&k>=0&&k<4&&done[k]!=location&&door_walk(k,nth))done[k]=location;
             q=strchr(c+1,',');if(q)q++;}
+    if(static const char *pd=getenv("DRTC_TEST_PDUMP");pd)if(static const char *dir=getenv("DRTC_TEST_PDUMP_DIR");dir) // TEST ONLY: "F/F...": the particle pool to DIR at those frames
+        for(const char *q=pd;q&&*q;){if(uint32_t(atoi(q))==f){char path[400];snprintf(path,sizeof(path),"%s\\pdump_p%d_%u.bin",dir,lsnet::me+1,f);
+            if(FILE *o=fopen(path,"wb")){fwrite((const void*)uintptr_t(0x6e3dc0),1,0x20+1024*0xe8,o);fclose(o);}}q=strchr(q,'/');if(q)q++;}
+    if(static const char *pn=getenv("DRTC_TEST_PNUDGE");pn&&uint32_t(atoi(pn))==f){ // TEST ONLY: this copy's rain drops moved a pixel (its particles alone differ)
+        int n=0;for(int i=0;i<1024&&n<50;i++){auto p=(uint8_t*)uintptr_t(0x6e3de0+i*0xe8);if(*(uint32_t*)(p+0xd4)==0x44fbe0){*(float*)(p+0x14)+=1.f;n++;}}
+        char m[80];snprintf(m,sizeof(m),"test: %d rain drops moved on this copy",n);log_safe(m);}
+    if(static const char *ra=getenv("DRTC_TEST_RAIN");ra)*(volatile float*)0x9d62b0=float(atof(ra)); // TEST ONLY: the weather's rain, every walking frame (every copy)
     if(static const char *hu=getenv("DRTC_TEST_HURT");hu) // TEST ONLY: "L.F,seat,damage[/...]": _human_hit at walking frame F of location L
         for(const char *q=hu;q&&*q;){int L=0,F=0,k=0,d=0;
             if(sscanf(q,"%d.%d,%d,%d",&L,&F,&k,&d)==4&&int(location)==L&&int(walk)==F&&k>=1&&k<=4)if(auto t=thing_of(k-1)){
@@ -246,7 +255,7 @@ static void step(uint32_t f){
     if(static const char *rl=getenv("DRTC_TEST_ROOM_LOG");rl&&walk%60==0){ // TEST ONLY: where everyone is, every second
         char m[480];int n=snprintf(m,sizeof(m),"test: rooms: view %d (of %d) lead %d",*(int*)0x9d6294,*(int*)0x9e04e0,leader()+1);
         for(int j=0;j<lsnet::players&&j<4;j++)if(auto t=thing_of(j)){float x,y;memcpy(&x,t+0x2c,4);memcpy(&y,t+0x30,4);n+=snprintf(m+n,sizeof(m)-n," | p%d room %d %.0f,%.0f health %d swaps %u",j+1,t[4],x,y,FN(0x45c800,int,const uint8_t*)(t),lsrooms::swaps[j]);lsrooms::swaps[j]=0;}
-        n+=snprintf(m+n,sizeof(m)-n," | here: room %d, sounds muted %u, particles hidden %u",lsrooms::my_room(),lsrooms::muted,lsrooms::hid);lsrooms::muted=lsrooms::hid=0;
+        n+=snprintf(m+n,sizeof(m)-n," | here: room %d, sounds muted %u turned %u (x%.2f), particles hidden %u, shakes %u, rain %.2f drops %u",lsrooms::my_room(),lsrooms::muted,lsrooms::turned,lsrooms::turned?lsrooms::turned_by/lsrooms::turned:0.f,lsrooms::hid,lsrooms::shakes,*(float*)0x9d62b0,lsrooms::rained);lsrooms::muted=lsrooms::hid=lsrooms::turned=lsrooms::shakes=lsrooms::rained=0;lsrooms::turned_by=0;
         log_safe(m);}
     {static const bool ts=getenv("DRTC_LS_TEST_SAFE")!=nullptr;if(ts){eval_kept("mission.vehicle@");if(lsnet::vm_pop())car_walk++;}} // (TEST ONLY: "v250" = 250 walking frames with the car there)
     test();

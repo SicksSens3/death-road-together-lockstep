@@ -30,9 +30,12 @@ static const bool off=getenv("DRTC_LS_ONE_ROOM")!=nullptr;
 static bool running(){return !off&&lsnet::active&&!lsnet::over;}
 static int lead(){if(depth)return real_lead;int i=*(volatile int*)Lead;return i>=0&&i<4?i:0;}
 static uint8_t *thing_of(int k){return *(uint8_t**)uintptr_t(Team+4*k);}
+// gone from the run as of the frame being played: the same on every copy. (left_at is set when the Leave arrives, to
+// a frame still ahead, so for a few frames some copies would know and others not.)
+static bool left_now(int k){return lsnet::gone(k,lockstep::clock_state.frame+1);}
 // a player with a room of their own: in the run, alive, not safe (hidden, ls_safe.h) and not in the car
 static bool roaming(int k){
-    if(k<0||k>=lsnet::players||k>=4||lsnet::left_at[k]||ls_safe_kind(k))return false;
+    if(k<0||k>=lsnet::players||k>=4||left_now(k)||ls_safe_kind(k))return false;
     auto t=thing_of(k);return t&&!FN(0x45d0f0,int,const uint8_t*)(t)&&!*(const uint16_t*)(t+0x54)&&t[4]<200; // (_human_is_dead)
 }
 // the seat a thing is updated as (-1: the game's own way): a player's own survivor (not the leader's), or a thing in
@@ -87,29 +90,149 @@ static void __cdecl switch_map(int room){
 // does for its one screen. Whether a sound or particle is made stays as the game decides, the same on every copy.
 constexpr uintptr_t ParticleArr=0x6e3de0,Fx=0x6a8180,FxMax=0x4d1050;constexpr int ParticleMax=1024,ParticleSize=0xe8,FxSize=0xa8;
 static uint8_t particle_room[ParticleMax],fx_room[256];static int sound_room=255;
-static uint32_t muted,hid; // (tests: sounds silenced, particles skipped)
+static uint32_t muted,hid,turned;static float turned_by; // (tests: sounds silenced, particles skipped, sounds turned to this PC's screen and by how much in all)
 // the room this PC hears: the one it draws (draw_begin: its player's own, or the shown one: watching, safe, in the car,
 // dead), so what's heard always goes with what's seen
 static int heard=-1;
 static int my_room(){return heard>=0&&heard<200?heard:*(volatile int*)View;}
+// TEST ONLY (DRTC_TEST_PDRAW=1): the particles are simulation state (updated in the game's update, some draw from
+// the game's RNG, gnome bits set off explosions), so the pool has to be the same on every PC. Logged: a draw that
+// changes the pool (hashed before and after), and a particle made while drawing or off the game's thread.
+static const bool pdraw=getenv("DRTC_TEST_PDRAW")!=nullptr;
+static uint8_t *pool_before;static unsigned pdraw_logs,pdraw_draws,pdraw_made;
+static void pdraw_callers(char *o,size_t n){
+    uint32_t *sp=(uint32_t*)__builtin_frame_address(0);int k=0,found=0;
+    for(int i=0;i<96&&found<8;i++)if(sp[i]>=0x401000&&sp[i]<0x4d0000){k+=snprintf(o+k,n-k," %x",sp[i]);found++;}
+}
+static void __cdecl pdraw_hook(bool after){
+    if(!pdraw||!lsnet::active||lsnet::over)return;
+    if(!pool_before)pool_before=(uint8_t*)malloc(ParticleMax*ParticleSize);if(!pool_before)return;
+    if(!after){memcpy(pool_before,(const void*)ParticleArr,ParticleMax*ParticleSize);return;}
+    // (+008: the tick a particle was last drawn, so no layer draws it twice; only the draw reads it)
+    const uint8_t *now=(const uint8_t*)ParticleArr;
+    auto same=[&](int i){const uint8_t *a=pool_before+i*ParticleSize,*b=now+i*ParticleSize;return !memcmp(a,b,8)&&!memcmp(a+12,b+12,ParticleSize-12);};
+    int first=-1;for(int i=0;i<ParticleMax&&first<0;i++)if(!same(i))first=i;
+    if(first<0)return;
+    pdraw_draws++;if(pdraw_logs>=12)return;pdraw_logs++;
+    char m[400];int k=snprintf(m,sizeof(m),"test: particles: the draw at frame %u changed the pool:",lockstep::clock_state.frame);int shown=0;
+    for(int i=first;i<ParticleMax&&shown<4;i++){const uint8_t *a=pool_before+i*ParticleSize,*b=now+i*ParticleSize;if(same(i))continue;
+        int w=0;while(w<ParticleSize/4&&(w==2||!memcmp(a+w*4,b+w*4,4)))w++;uint32_t x,y,u;memcpy(&x,a+w*4,4);memcpy(&y,b+w*4,4);memcpy(&u,b+0xd4,4);
+        k+=snprintf(m+k,sizeof(m)-k," slot %d +%03x %08x->%08x (update %x)",i,w*4,x,y,u);shown++;}
+    log_line(m);
+}
 // _particle_new, from _particle_effect_flash and _particle_effect_sprite
 static uint8_t *__cdecl particle_new(){
+    if(pdraw&&lsnet::active&&!lsnet::over&&(lockstep::in_render||GetCurrentThreadId()!=lockstep::rng_main_thread)){
+        pdraw_made++;if(pdraw_logs<12){pdraw_logs++;char m[300];int k=snprintf(m,sizeof(m),"test: particles: one made %s at frame %u, callers",lockstep::in_render?"while drawing":"off the game's thread",lockstep::clock_state.frame);
+            pdraw_callers(m+k,sizeof(m)-k);log_line(m);}}
     auto p=FN(0x41efc0,uint8_t*,void)();const uintptr_t a=uintptr_t(p);
     if(a>=ParticleArr&&a<ParticleArr+ParticleMax*ParticleSize){const int v=*(volatile int*)View;particle_room[(a-ParticleArr)/ParticleSize]=uint8_t(v>=0&&v<200?v:255);}
     return p;
 }
 // _new_effect_ex (effect in eax, its flag in edx, priority in cl; the slot back in eax), from _synth_effect_ex
+// How loud: _thing_vol (0x44fb00) and _pos_vol (0x44fb70) give K/(d*d+K) for a spot's distance d from the camera (K
+// 10000 and 14400; 0 if it isn't in the shown room); a thing's sound is made only above 0.05 (_thing_sound_check: about
+// 440 px), then its volume is multiplied by it. With a camera of their own per PC, a fight far from the leader's
+// camera went unmade, and the leader's fights were loud on every PC. Now, the same on every copy (synced positions
+// only), a spot is as loud as at the nearest living player in its room (or the camera); each PC then turns the new
+// sound to how loud it is at its own screen (post_sounds), as the game would for that screen.
+struct Src{float x,y,k,v;};
+static Src pend,fx_src[256];static bool pend_on,fx_has[256];
+static float vol_at(float x,float y,float k){
+    auto at=[&](float cx,float cy){const float dx=x-cx,dy=y-cy,d=dx*dx+dy*dy;return 1.f-d/(d+k);};
+    float v=at(*(volatile float*)Camera,*(volatile float*)(Camera+4));
+    if(!running())return v;
+    const int room=FN(0x47d310,int,void)();
+    for(int j=0;j<lsnet::players&&j<4;j++){
+        if(left_now(j)||ls_safe_kind(j))continue;
+        auto t=thing_of(j);if(!t||t[4]!=room||FN(0x45d0f0,int,const uint8_t*)(t))continue; // (_human_is_dead)
+        v=std::max(v,at(*(const float*)(t+0x2c),*(const float*)(t+0x30)));
+    }
+    pend={x,y,k,v};pend_on=true; // (for the sound about to be made)
+    return v;
+}
+static float __cdecl thing_vol(const uint8_t *t){
+    if(!t||FN(0x47d310,int,void)()!=*(volatile int*)View)return 0.f;
+    return vol_at(*(const float*)(t+0x2c),*(const float*)(t+0x30),10000.f);
+}
+static float __cdecl pos_vol(float x,float y){
+    if(FN(0x47d310,int,void)()!=*(volatile int*)View)return 0.f;
+    return vol_at(x,y,14400.f);
+}
 static int __attribute__((regparm(3))) new_effect(int a,int d,int c){
     const int r=((int(__attribute__((regparm(3)))*)(int,int,int))uintptr_t(0x408e10))(a,d,c);
-    if(r>=0&&r<256)fx_room[r]=uint8_t(sound_room);
+    if(r>=0&&r<256){fx_room[r]=uint8_t(sound_room);fx_has[r]=pend_on&&running();fx_src[r]=pend;}
+    pend_on=false;
     return r;
+}
+// Screen shake, each PC its own. The game's (_main_rumble_camera 0x477870: amount 0xa1035c, decay 0xa10360) moves the
+// shared camera with the game's dice (_main_update_camera), so it stays exactly as it is, the same on every copy. But
+// a PC drawing from its own camera (lsview) showed no shake at all. Shakes made in this PC's own survivor's update (its
+// shots, getting hit), or by other things in the room it shows, are kept here too and shake its own camera, with dice
+// of its own (drawing only).
+static const uint8_t *actor; // (the thing being updated: mission_game.h's with_owner)
+static float shake,shake_decay,shake_at[2];static uint32_t shake_dice=0x9e3779b9u,shakes; // (shakes: tests)
+static void __cdecl rumble(float amount,float decay){
+    *(volatile float*)0xa10360=decay;*(volatile float*)0xa1035c=*(volatile float*)0xa1035c+amount; // (the game's own)
+    if(!running()||!lsview::have)return; // (no own camera: the shared one shakes as the game's)
+    bool mine=!actor?*(volatile int*)View==my_room():actor[4]==my_room();
+    if(actor)for(int k=0;k<lsnet::players&&k<4;k++)if(thing_of(k)==actor)mine=k==lsnet::me; // (a survivor's: its player's)
+    if(mine){shake+=amount;shake_decay=decay;shakes++;}
+}
+// The red flash when a player dies (_game 0x9d629c = 15 frames, set in _human_update for the leader, which a player is
+// during their own update here; counted down each walking frame; drawn by _base_render): each PC flashes for its own
+// player's death only (drawing only; the game's own counter is left as it is).
+constexpr uintptr_t Flash=0x9d629c;static int flash,flash_drawn;static bool me_alive,flash_swapped;
+static void flash_step(){
+    auto t=thing_of(lsnet::me);const bool alive=lsnet::me>=0&&lsnet::me<4&&t&&!FN(0x45d0f0,int,const uint8_t*)(t);
+    if(flash>0)flash--;
+    if(me_alive&&!alive){flash=15;static const bool tl=getenv("DRTC_TEST_ROOM_LOG")!=nullptr;if(tl)log_line("test: this PC's player died: its own red flash");}
+    me_alive=alive;
+}
+static void shake_step(){ // once a walking frame, as _main_update_camera: above 0.05, a random offset up to it, then it decays
+    if(shake>0.05f){
+        auto dice=[]{shake_dice^=shake_dice<<13;shake_dice^=shake_dice>>17;shake_dice^=shake_dice<<5;return (shake_dice>>8)*(1.f/16777216.f)*2.f-1.f;};
+        shake_at[0]=dice()*shake;shake_at[1]=dice()*shake;shake*=shake_decay;
+    }else{shake=0;shake_at[0]=shake_at[1]=0;}
+}
+// Rain: the game makes its drops (_rain_particle, around the camera, on the outdoor map 0) only while the shown room is
+// room 0 (inline in the walking _update at 0x457c7c), with the game's dice. So with the leader indoors, a player out
+// in the rain saw it stop. Then, the same on every copy (synced state only), the game's own rule runs here once a
+// walking frame as that player (the lowest seat out there): view, map and camera theirs. Their drops are room 0's,
+// so only the PCs drawing room 0 show them. (r = _game's rain 0x9d62b0: 3 and up, 45 drops a frame; else 15*r of
+// them, rounded up; below one, one drop at 1 in (2-r)*5.)
+static uint32_t rained; // (tests: drops made here)
+static void rain(){
+    if(*(volatile int*)View==0)return;
+    int k=-1;for(int j=0;j<lsnet::players&&j<4&&k<0;j++)if(roaming(j)&&thing_of(j)[4]==0)k=j;
+    if(k<0)return;
+    const float r=*(volatile float*)0x9d62b0;int n=0;
+    if(!(0.f>r)&&!(3.f>r))n=45;
+    else if(!(0.f>r)&&15.f*r>=1.f){const float c=15.f*r;for(n=1;c>float(n);n++){}}
+    else n=FN(0x405f50,int,int)(int((2.f-r)*5.f))?1:0; // _onein
+    if(!n)return;
+    auto me=thing_of(k);float cam[9];memcpy(cam,(const void*)Camera,sizeof(cam));const int view=*(volatile int*)View;
+    *(volatile int*)View=0;const int map=FN(0x47d2e0,int,int)(0);memcpy((void*)Camera,me+0x2c,8);
+    for(int i=0;i<n;i++)FN(0x445d30,void,void)(); // _rain_particle
+    memcpy((void*)Camera,cam,sizeof(cam));FN(0x47d2e0,int,int)(map);*(volatile int*)View=view;
+    rained+=n;
 }
 // the walking frame's _sound_effects_post_all: this frame's new sounds (flag +0x10) from another room are silent here
 static void __cdecl post_sounds(){
     if(running()){
         const int mine=my_room(),n=std::min(int(*(volatile int*)FxMax),256);
-        for(int i=0;i<n;i++){auto fx=(uint8_t*)uintptr_t(Fx+i*FxSize);if(*(int*)(fx+0x10)&&fx_room[i]!=255&&fx_room[i]!=mine){*(float*)(fx+0x3c)=0;muted++;}}
+        float lx=*(volatile float*)Camera,ly=*(volatile float*)(Camera+4); // (who hears: this PC's own screen, else the shared one)
+        if(lsview::have){lx=lsview::x;ly=lsview::y;}
+        for(int i=0;i<n;i++){
+            auto fx=(uint8_t*)uintptr_t(Fx+i*FxSize);if(!*(int*)(fx+0x10))continue;
+            if(fx_room[i]!=255&&fx_room[i]!=mine){*(float*)(fx+0x3c)=0;muted++;continue;}
+            if(!fx_has[i]||fx_src[i].v<=0.f)continue;
+            const Src &s=fx_src[i];const float dx=s.x-lx,dy=s.y-ly,d=dx*dx+dy*dy,own=1.f-d/(d+s.k);
+            const float by=std::min(own/s.v,4.f);*(float*)(fx+0x3c)*=by;fx_has[i]=false;turned++;turned_by+=by;
+        }
     }
+    pend_on=false;shake_step();flash_step();
+    if(running())rain();
     FN(0x4affe0,void,void)();
 }
 // while this PC draws: the particles of other rooms are skipped (their id negative: _particles_draw_ex skips those),
@@ -141,6 +264,7 @@ static void test_light_log(int room,int shown){ // TEST ONLY (DRTC_TEST_ROOM_LOG
 }
 static void draw_begin(const uint8_t *mine){
     drawn.on=false;
+    if((flash_swapped=running())){flash_drawn=*(volatile int*)Flash;*(volatile int*)Flash=flash;}
     const int v=*(volatile int*)View;
     if(v>=0&&v<200){light_get(seen[v]);have_seen[v]=true;} // (the shown room's, as it is now)
     heard=mine&&mine[4]<200?mine[4]:v;
@@ -168,16 +292,24 @@ static void __cdecl reset_lights(){
     if(nd>1)FN(0x47d2e0,int,int)(sel);
 }
 static void draw_end(){
+    if(flash_swapped){*(volatile int*)Flash=flash_drawn;flash_swapped=false;}
     show_particles();
     if(!drawn.on)return;drawn.on=false;
     light_set(drawn.light);FN(0x47d2e0,int,int)(drawn.map);*(volatile int*)View=drawn.view;
 }
-static void reset(){heard=-1;memset(have_seen,0,sizeof(have_seen));memset(particle_room,255,sizeof(particle_room));memset(fx_room,255,sizeof(fx_room));sound_room=255;depth=0;relight=false;}
+static void reset(){heard=-1;flash=0;me_alive=false;flash_swapped=false;shake=0;shake_at[0]=shake_at[1]=0;actor=nullptr;memset(have_seen,0,sizeof(have_seen));memset(particle_room,255,sizeof(particle_room));memset(fx_room,255,sizeof(fx_room));sound_room=255;depth=0;relight=false;}
 static bool patch_call(uint32_t site,uint32_t expect,const void *to,const char *what){
     auto p=(uint8_t*)uintptr_t(site);int32_t rel;memcpy(&rel,p+1,4);
     if(p[0]!=0xE8||site+5+rel!=expect){char m[120];snprintf(m,sizeof(m),"lockstep rooms: %s not found",what);log_line(m);return false;}
     DWORD old;if(!VirtualProtect(p,5,PAGE_EXECUTE_READWRITE,&old))return false;
     rel=int32_t(uint32_t(uintptr_t(to))-(site+5));memcpy(p+1,&rel,4);
+    VirtualProtect(p,5,old,&old);FlushInstructionCache(GetCurrentProcess(),p,5);return true;
+}
+static bool patch_jmp(uint32_t fn,const uint8_t *expect,size_t n,const void *to,const char *what){ // a function, all ours
+    auto p=(uint8_t*)uintptr_t(fn);
+    if(memcmp(p,expect,n)){char m[120];snprintf(m,sizeof(m),"lockstep rooms: %s not found",what);log_line(m);return false;}
+    DWORD old;if(!VirtualProtect(p,5,PAGE_EXECUTE_READWRITE,&old))return false;
+    p[0]=0xE9;const int32_t rel=int32_t(uint32_t(uintptr_t(to))-(fn+5));memcpy(p+1,&rel,4);
     VirtualProtect(p,5,old,&old);FlushInstructionCache(GetCurrentProcess(),p,5);return true;
 }
 static void install(){
@@ -190,10 +322,17 @@ static void install(){
     ok&=patch_call(0x40911b,0x408e10,(const void*)&new_effect,"sound slot (2)");
     ok&=patch_call(0x4577d2,0x4affe0,(const void*)&post_sounds,"sound post"); // _update (walking)
     ok&=patch_call(0x457649,0x47db90,(const void*)&reset_lights,"light reset"); // _update (walking)
+    static const uint8_t tv[]={0x53,0x83,0xec,0x28,0x8b,0x5c,0x24,0x30},pv[]={0x56,0x53,0x83,0xec,0x24,0x8b,0x74,0x24,0x30};
+    ok&=patch_jmp(0x44fb00,tv,sizeof(tv),(const void*)&thing_vol,"_thing_vol");
+    ok&=patch_jmp(0x44fb70,pv,sizeof(pv),(const void*)&pos_vol,"_pos_vol");
+    static const uint8_t rv[]={0xd9,0x44,0x24,0x08,0xd9,0x1d,0x60,0x03,0xa1,0x00};
+    ok&=patch_jmp(0x477870,rv,sizeof(rv),(const void*)&rumble,"_main_rumble_camera");
+    if(pdraw)lockstep::render_hook=pdraw_hook;
     log_line(!ok?"lockstep rooms: partly in":off?"lockstep rooms: in (off: DRTC_LS_ONE_ROOM)":"lockstep rooms: in");
 }
 }
 static bool ls_rooms_draw(const uint8_t *t){return t&&lsrooms::running()&&t[4]<200;}
+static void ls_rooms_shake(float &x,float &y){x+=lsrooms::shake_at[0];y+=lsrooms::shake_at[1];}
 static bool ls_rooms_dead(const uint8_t *t){return t&&FN(0x45d0f0,int,const uint8_t*)(t);} // (_human_is_dead)
 static void ls_rooms_draw_begin(const uint8_t *mine){lsrooms::draw_begin(mine);}
 static void ls_rooms_draw_end(){lsrooms::draw_end();}

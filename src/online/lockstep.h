@@ -128,6 +128,7 @@ inline bool display_locked;inline void display_unlock_if_done(); // (the display
 // came from this copy's real clock, before the sync). See install_batch_skip.
 inline volatile uint8_t skip_batch;
 inline bool skip_next_swap;
+constexpr uint32_t ParticleSeed=0x3C6EF372;inline uint32_t particle_rng=ParticleSeed; // (the particles' own RNG: install_particle_rng)
 inline void __cdecl hook_swap_window(void *window){
     game_window=window;
     auto &c=clock_state;
@@ -465,6 +466,7 @@ inline void start_clock(int32_t start_time,uint32_t rng,uint32_t game_seed){
     *(volatile uint32_t*)0x529304=0;*(volatile uint32_t*)0x529308=0; // _read_pos, _write_pos
     memset((void*)uintptr_t(0x529320),0,0x7000); // _events (0x400 entries of 0x1c bytes)
     c.base_ms=base_ms;c.start_time=start_time;c.frame=0;c.calls=0;c.main_thread=GetCurrentThreadId();rng_main_thread=c.main_thread;
+    particle_rng=ParticleSeed;
     QueryPerformanceFrequency(&c.freq);QueryPerformanceCounter(&c.t0);
     *(volatile uint32_t*)RngState=rng;
     {uint16_t cw;__asm__ volatile("fnstcw %0":"=m"(cw));fpu_seen=cw==PinnedFpu?0:cw;fpu_fixes=0;pin_fpu();fpu_fixes=0;}
@@ -502,11 +504,14 @@ inline bool install_batch_skip(){
 // draw does can differ per copy, so the game RNG would drift between copies. Both _state_render calls in _mad_run
 // (0x4050d8, 0x4050f3) go through render_with_own_rng: the draw gets its own RNG state, the game's is put back.
 inline uint32_t render_rng=0x2545F491;inline volatile bool in_render;
+inline void (*render_hook)(bool after); // (TEST ONLY: ls_rooms.h's particle check)
 inline void __cdecl render_with_own_rng(){
     auto game=*(volatile uint32_t*)RngState;
     if(clock_state.active)*(volatile uint32_t*)RngState=render_rng;
     display_lock_draw();
+    if(render_hook)render_hook(false);
     in_render=true;((void(__cdecl*)())uintptr_t(0x406a60))();in_render=false; // _state_render
+    if(render_hook)render_hook(true);
     if(clock_state.active)pin_fpu();
     if(clock_state.active){render_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
 }
@@ -532,6 +537,32 @@ inline void __cdecl scratch_with_own_rng(int arg){
     if(clock_state.active)*(volatile uint32_t*)RngState=effect_rng;
     ((void(__cdecl*)(int))uintptr_t(0x477b10))(arg);
     if(clock_state.active){effect_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
+}
+// The particles' update (_particles_update, in the game's update) draws from the game's RNG too: rain splashing near
+// someone, smoke, blood and guts bits, kicked things. The pool is the same on every copy while they agree (the game's
+// update makes the particles; a draw only stamps +008, the tick it was drawn), but once anything splits the copies
+// the pools differ, and their draws keep pushing the game's numbers apart: a correction (ls_sync.h) can't heal that
+// (a heavy-rain test split again 65 frames after every correction, the rest of the run). In lockstep the particles
+// get their own RNG state, the same seed on every copy at the sync (so still the same particles while the copies
+// agree), and the game's word is put back after. All three calls go through here.
+inline void __cdecl particles_with_own_rng(){
+    static const bool old_way=getenv("DRTC_TEST_PARTICLES_GAME_RNG")!=nullptr; // TEST ONLY: the game's RNG, as before
+    const bool own=clock_state.active&&!old_way;
+    auto game=*(volatile uint32_t*)RngState;
+    if(own)*(volatile uint32_t*)RngState=particle_rng;
+    ((void(__cdecl*)())uintptr_t(0x41f140))(); // _particles_update
+    if(own){particle_rng=*(volatile uint32_t*)RngState;*(volatile uint32_t*)RngState=game;}
+}
+inline bool install_particle_rng(){
+    struct Site{uint32_t at;uint8_t op;}; // _main_particles_update's jmp, _update's (0x46d730) call, _update's (0x487dd0) jmp
+    static const Site sites[]={{0x47d180,0xE9},{0x46dae7,0xE8},{0x487dfc,0xE9}};
+    for(auto &x:sites){uint8_t *site=(uint8_t*)uintptr_t(x.at);int32_t rel;memcpy(&rel,site+1,4);if(site[0]!=x.op||x.at+5+rel!=0x41f140)return false;}
+    for(auto &x:sites){
+        uint8_t *site=(uint8_t*)uintptr_t(x.at);DWORD old;if(!VirtualProtect(site,5,PAGE_EXECUTE_READWRITE,&old))return false;
+        int32_t rel=int32_t(uint32_t(uintptr_t(&particles_with_own_rng))-(x.at+5));memcpy(site+1,&rel,4);
+        VirtualProtect(site,5,old,&old);FlushInstructionCache(GetCurrentProcess(),site,5);
+    }
+    return true;
 }
 inline bool install_effect_rng(){
     for(uint32_t at:{0x4576ddu,0x458202u}){uint8_t *site=(uint8_t*)uintptr_t(at);int32_t rel;memcpy(&rel,site+1,4);if(site[0]!=0xE8||at+5+rel!=0x477b10)return false;}
@@ -622,7 +653,7 @@ inline bool install_clock(){
     real_swap_window=(void(__cdecl*)(void*))patch_import("SDL2.dll","SDL_GL_SwapWindow",(void*)hook_swap_window);
     real_time=(int32_t(__cdecl*)(int32_t*))patch_import("msvcrt.dll","time",(void*)hook_time);
     real_clock=(int32_t(__cdecl*)())patch_import("msvcrt.dll","clock",(void*)hook_clock);
-    return install_batch_skip()&&install_render_rng()&&install_effect_rng()&&install_display_lock()&&install_script_init_pin()&&install_thread_rng()&&real_get_ticks&&real_swap_window&&real_time&&real_clock;
+    return install_batch_skip()&&install_render_rng()&&install_effect_rng()&&install_particle_rng()&&install_display_lock()&&install_script_init_pin()&&install_thread_rng()&&real_get_ticks&&real_swap_window&&real_time&&real_clock;
 }
 
 }

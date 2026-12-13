@@ -236,8 +236,9 @@ static int input_poll(int pad,int mode,float *axes){
 template<class Action> static int with_owner(uint8_t *t,Action action){
     if(lsrooms::running()){ // (lockstep: ls_rooms.h)
         lsrooms::Swap s;const bool on=lsrooms::begin(t,s);const int sound=lsrooms::sound_room;if(t)lsrooms::sound_room=t[4];
+        const uint8_t *was=lsrooms::actor;lsrooms::actor=t;
         const int r=action();
-        lsrooms::sound_room=sound;if(on)lsrooms::end(s);return r;
+        lsrooms::actor=was;lsrooms::sound_room=sound;lsrooms::pend_on=false;if(on)lsrooms::end(s);return r;
     }
     if(!active||!hosting||!t)return action();
     int seat=seat_of(t);
