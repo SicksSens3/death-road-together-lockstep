@@ -162,6 +162,10 @@ static bool parse(const uint8_t *b,size_t n,Parsed &p){
 static bool masked(const uint8_t *mask,unsigned d){return mask[d/8]>>(d%8)&1;}
 static void write_report(const uint8_t *b,size_t n){
     Parsed p;if(!parse(b,n,p))return;
+    if(static bool dumped;lockstep::rng_ring_on&&!dumped){dumped=true; // (TEST ONLY: DRTC_TEST_RNG_RING)
+        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\rng_ring.txt",save_dir);
+        if(FILE *o=fopen(path,"wb")){if(lockstep::rng_ring_full)fwrite(lockstep::rng_ring+lockstep::rng_ring_at,1,sizeof(lockstep::rng_ring)-lockstep::rng_ring_at,o);
+            fwrite(lockstep::rng_ring,1,lockstep::rng_ring_at,o);fclose(o);}}
     if(reports>=MaxReports)return;reports++;
     Snap &s=ring[p.f&63];
     char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\..\\split-report.txt",config_dir);
@@ -252,7 +256,7 @@ static void apply_fix(uint16_t skip){ // skip: our own survivor (ours is the tru
     char t[260];snprintf(t,sizeof(t),"lockstep sync: frame %u: corrected from the host: %u values in %u things (%u allocated addresses kept), %u made, %u freed, %u only the host has that couldn't be made",
         p.f,values,changed,kept,made,freed,unmade);log_line(t);
     if(page_diffs){
-        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\..\split-report.txt",config_dir);
+        char path[MAX_PATH];snprintf(path,sizeof(path),"%s\\..\\split-report.txt",config_dir);
         char m[420];snprintf(m,sizeof(m),"lockstep split: frame %u: %u pages of the game's memory differ from the host's (before the correction):%s",p.f,page_diffs,pages_text);log_line(m);
         if(FILE *out=fopen(path,"ab")){fprintf(out,"%s\r\n",m);fclose(out);}
     }

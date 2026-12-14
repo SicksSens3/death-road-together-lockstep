@@ -287,6 +287,8 @@ static void dialogue_choice(void *handler){
 // The engine dispatches expired thing timers separately from actor updates.
 static int thing_timer(uint8_t *t,uint8_t *other,int event,void *handler,int flags){
     auto execute=[&]{return FN(0x4525f0,int,uint8_t*,uint8_t*,int,void*,int)(t,other,event,handler,flags);};
+    if(lsrooms::running()&&t&&t==ls_safe_car())if(const int d=ls_safe_driver();d>=0) // (lockstep: the car's menu is its driver's, ls_safe.h)
+        return with_owner(t,[&]{return lsrooms::as_driver(d,execute);});
     if(!t||t[2]!=2)return execute();
     return with_owner(t,[&]{
         int result=execute();

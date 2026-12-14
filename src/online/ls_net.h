@@ -12,6 +12,7 @@ static void ls_sync_take(uint32_t f);static void ls_sync_split(int k,uint32_t f)
 static void ls_sync_receive(int from,const uint8_t *b,size_t n);static void ls_sync_reset();
 static void ls_safe_pads(uint32_t f,lockstep::Pad *in);static void ls_safe_step(uint32_t f);static int ls_safe_kind(int k); // ls_safe.h: exits are safe zones
 static void ls_safe_reset();static void ls_safe_install();static int ls_safe_left();static bool ls_safe_link(uint8_t *t,void *tile);static bool ls_safe_player(uint8_t *t);
+static int ls_safe_driver();static uint8_t *ls_safe_car();static int ls_safe_out(); // ls_safe.h: who drives the car (-1), the car, who's still out (bits)
 static bool ls_rooms_draw(const uint8_t *t);static void ls_rooms_draw_begin(const uint8_t *mine);static void ls_rooms_draw_end(); // ls_rooms.h: separate rooms
 static void ls_rooms_install();static void ls_rooms_reset();static bool ls_rooms_dead(const uint8_t *t);static void ls_rooms_shake(float &x,float &y);
 static void ls_sync_fix_point(uint32_t f,bool marked);static void ls_sync_mark(lockstep::Pad &pad,uint32_t g);
@@ -556,16 +557,23 @@ static void seats_frame(uint32_t f){
     }
     auto team_count=(int(__cdecl*)(int,int))uintptr_t(0x4b4830);auto team_at=(int(__cdecl*)(int,int))uintptr_t(0x4b48d0);
     if(team_count(1,1)<=0)return;
-    for(int k=1;k<players&&k<4;k++){
-        if(seat_slot(k)||gone(k,f+1))continue; // (gone(): left_at may already hold a frame still ahead on this copy only)
+    // any seat, the host's too (left behind by the car: ls_safe.h). _cycle_set_buddy puts the character in the lead
+    // seat's slot while that one is empty, whoever asked: the lead seat goes first, the others once it has a survivor.
+    // Only a character with a survivor on the map (on the road it has none: the call does nothing)
+    const int lead=int(rd(0x9e223c));const bool lead_empty=lead>=0&&lead<players&&lead<4&&!seat_slot(lead)&&!gone(lead,f+1);
+    auto on_map=[](int c){auto ch=((void*(__cdecl*)(int))uintptr_t(0x428ae0))(c);return ch&&((void*(__cdecl*)(void*))uintptr_t(0x428a50))(ch);}; // _chara_get, _chara_thing
+    auto take=[&](int k){
+        if(seat_slot(k)||gone(k,f+1)||(lead_empty&&k!=lead))return; // (gone(): left_at may already hold a frame still ahead on this copy only)
         auto owned=[&](int c){for(int j=0;j<4;j++){uint32_t t=seat_slot(j);if(t&&int(rd(t+0x148))==c)return true;}return false;};
-        int c=-1,best=0;for(int i=0;i<4;i++){int x=team_at(i,1);if(x<=0||owned(x))continue; // (their own first, then the first free one)
+        int c=-1,best=0;for(int i=0;i<4;i++){int x=team_at(i,1);if(x<=0||owned(x)||!on_map(x))continue; // (their own first, then the first free one)
             int score=want_name[k][0]&&!strcmp(name_of(x),want_name[k])?3:x==seat_char[k]?2:1;if(score>best){best=score;c=x;}}
-        if(c<0)continue;
+        if(c<0)return;
         uint32_t a=uint32_t(k),d=0,cc=uint32_t(c),fn=0x45d1f0; // _cycle_set_buddy(eax player, edx 0, ecx character)
         __asm__ volatile("call *%3":"+a"(a),"+d"(d),"+c"(cc):"r"(fn):"memory","cc");
         char t[120];snprintf(t,sizeof(t),"lockstep net: frame %u: player %d takes character %d (%s)",f,k+1,c,seat_slot(k)?"ok":"failed");log_line(t);
-    }
+    };
+    if(lead>=0&&lead<players&&lead<4)take(lead);
+    for(int k=0;k<players&&k<4;k++)if(k!=lead)take(k);
 }
 // frame 2 of a run picked up after a regroup (every copy): a new player with no free teammate gets their own lobby
 // character, while the team has fewer survivors than players and room for one more
@@ -1004,12 +1012,14 @@ static void update(uint8_t *t,uint32_t frame){
     for(int a=0;a<2;a++)shown_lead[a]+=(lead[a]-shown_lead[a])*.5f;
 }
 static void begin(){
-    swapped=false;moved=nullptr;auto t=mine();if(!t){have=false;ls_rooms_draw_begin(nullptr);return;}
+    swapped=false;moved=nullptr;
+    const bool drive=lsnet::active&&!lsnet::over&&lsnet::me>=0&&lsnet::me<4&&ls_safe_kind(lsnet::me)==4; // (driving: the camera on the car)
+    auto t=drive?ls_safe_car():mine();if(!t){have=false;ls_rooms_draw_begin(nullptr);return;}
     const uint32_t frame=lockstep::clock_state.frame;
-    if(frame!=last_frame||t!=last_thing)update(t,frame);
+    if(!drive&&(frame!=last_frame||t!=last_thing))update(t,frame);
     float tx,ty;memcpy(&tx,t+0x2c,4);memcpy(&ty,t+0x30,4);
     static const bool off=getenv("DRTC_LS_NO_PREDICT")!=nullptr;
-    if(!off&&(shown_lead[0]||shown_lead[1])){memcpy(real,t+0x2c,8);tx+=shown_lead[0];ty+=shown_lead[1];memcpy(t+0x2c,&tx,4);memcpy(t+0x30,&ty,4);moved=t;}
+    if(!drive&&!off&&(shown_lead[0]||shown_lead[1])){memcpy(real,t+0x2c,8);tx+=shown_lead[0];ty+=shown_lead[1];memcpy(t+0x2c,&tx,4);memcpy(t+0x30,&ty,4);moved=t;}
     if(static const bool vl=getenv("DRTC_TEST_VIEW_LOG")!=nullptr;vl&&frame!=logged_frame&&frame>600&&frame<1500){ // TEST ONLY
         logged_frame=frame;float rx,ry,ang;memcpy(&rx,(moved?real:(float*)(t+0x2c)),4);memcpy(&ry,(moved?real+1:(float*)(t+0x30)),4);memcpy(&ang,t+0x164,4);
         const auto &p=lsnet::slot(frame).pad[lsnet::me];

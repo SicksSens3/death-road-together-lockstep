@@ -604,7 +604,17 @@ inline bool install_script_init_pin(){
 // TEST ONLY (DRTC_TEST_RNG_TRACE=frame): every game-thread RNG draw during frames frame-1..frame+1 is logged with
 // the code addresses on the stack, so two copies' logs show which code drew a different number of times.
 inline volatile bool rng_trace_on;inline uint32_t rng_trace_frame;inline char rng_trace_buf[1<<18];inline size_t rng_trace_len;
+// TEST ONLY (DRTC_TEST_RNG_RING): every game-thread draw, all the time, into a ring (the last 1 MB of them); each copy
+// writes it out at its first split report (ls_sync.h), so a rare split's two files show which code drew differently
+inline bool rng_ring_on;inline char rng_ring[1<<20];inline size_t rng_ring_at;inline bool rng_ring_full;
+inline void rng_ring_line(const uint32_t *p){
+    char line[200];int n=snprintf(line,150,"f%u r%08x:",clock_state.frame,*(volatile uint32_t*)RngState);int found=0;
+    for(int i=8;i<72&&found<8&&n<190;i++)if(p[i]>=0x401000&&p[i]<0x4d0000){n+=snprintf(line+n,size_t(198-n)," %x",p[i]);found++;}
+    line[n++]=10;
+    for(int i=0;i<n;i++){rng_ring[rng_ring_at++]=line[i];if(rng_ring_at==sizeof(rng_ring)){rng_ring_at=0;rng_ring_full=true;}}
+}
 inline void __cdecl rng_trace(const uint32_t *p){
+    if(rng_ring_on&&GetCurrentThreadId()==rng_main_thread)rng_ring_line(p);
     if(!rng_trace_on||GetCurrentThreadId()!=rng_main_thread||rng_trace_len>sizeof(rng_trace_buf)-200)return;
     char *o=rng_trace_buf+rng_trace_len;int n=snprintf(o,200,"rng f%u r%08x:",rng_trace_frame,*(volatile uint32_t*)RngState);int found=0;
     for(int i=8;i<72&&found<8;i++)if(p[i]>=0x401000&&p[i]<0x4d0000){n+=snprintf(o+n,200-n," %x",p[i]);found++;}
@@ -626,7 +636,8 @@ inline bool install_thread_rng(){
     auto d=[&](uint32_t v){memcpy(q,&v,4);q+=4;};
     for(int k=0;k<2;k++){ // loads: imul r,[word or other],K ; r = edx (k 0) or ebp (k 1)
         uint8_t m=k?0x2d:0x15;stub[k]=q;
-        if(getenv("DRTC_TEST_RNG_TRACE")){ // pushad; push esp; call rng_trace; add esp,4; popad
+        rng_ring_on=getenv("DRTC_TEST_RNG_RING")!=nullptr;
+        if(getenv("DRTC_TEST_RNG_TRACE")||rng_ring_on){ // pushad; push esp; call rng_trace; add esp,4; popad
             b({0x60,0x54,0xb8});d(uint32_t(uintptr_t(&rng_trace)));b({0xff,0xd0,0x83,0xc4,0x04,0x61});
         }
         b({0x64,0x8b,m,0x24,0,0,0});b({0x3b,m});d(mainc);b({0x75,11}); // mov r,fs:[24h]; cmp r,[main]; jne other

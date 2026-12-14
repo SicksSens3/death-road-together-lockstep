@@ -1,5 +1,44 @@
 # Where we left off
 
+**2026-12-13 (night): the car belongs to whoever gets in first; drivers can leave people behind. Not released.**
+Source only (committed, not built into a release). Owner asked: P2 gets in the car, has full control (start, honk,
+floor it, get out) and can drive off without P1 ("a troll, but seamless").
+- Driver (ls_safe.h): the first living player inside the car drives (ls_safe driver(): seat kind Car, inside, earliest
+  `since`). While someone drives, the lead is theirs (set_leader), so the game's own car menu (car-logic.df, minimenu:
+  START THE CAR / HONK / GET OUT, then FLOOR IT) reads their pad as `player .actioncmd@`. The car's timer runs as the
+  driver (mission_game.h thing_timer -> lsrooms::as_driver). Its menu lines (msgtickxy -> _float_text at 0x49833a) are
+  tagged with the driver's seat and drawn only on the driver's screen (ls_rooms.h xymsg_text / hide_particles).
+  The driver's camera follows the car; their overlay says YOU'RE DRIVING + who is still out (ls_menu.h kind 4).
+- Others: USE within 48 px of the driven car gets them in as passengers. Toasts on the other PCs: PLAYER n STARTED THE
+  CAR!, PLAYER n IS DRIVING OFF! (the driveout word 0x4a3670, redirected).
+- Driving off: the car reaches the map's edge (0x4bcb4a posts 0x1b, ls_safe post_car_end): leave(true). Everyone still
+  out and not at an exit is LEFT BEHIND: the game's blurb, _game_chara_decruit (TEAM_STATUS_GOOD_LEFT), their seat's
+  survivor slot cleared, toasts (DROVE OFF WITHOUT YOU / YOU LEFT PLAYER n BEHIND). Exit-safe players come along.
+- A left-behind player is like one whose survivor died: no vote, watching, and they take a free teammate when there
+  is one. seats_frame (ls_net.h) now covers seat 0 (the host) too, the lead seat first (_cycle_set_buddy fills the
+  lead's slot while that is empty, whoever asks), and only characters with a survivor on the map. The "you died" red
+  flash no longer fires for a survivor that's gone rather than dead (ls_rooms.h flash_step).
+- Old bug fixed on the way: thing_cyoa popped mission.vehicle@ as the car's address; it's the car's thing id (1).
+  _vehicle 0x7ccd20 is the address. (The 'u' test step crashed the same way: "DEATH ERROR RISKY CODE".)
+- Tests (bots, 2 PCs unless said): fixtures2, P2 gets in, starts, floors it, P1 left behind, 0 splits to 10800
+  (car9). fixtures4 (spare teammates): P1 left behind at 4446 takes the AI teammate riding along at 4447, walks in as
+  them at the next stop, 0 splits to 10800 (car11). A bot walked up and rode along as a passenger, 0 left behind.
+  3 players (NEXT recipe): 0 splits to 10200. Menu moves: DRTC_TEST_DRIVE=90:D (D presses down, then USE) moved the
+  selection (actioncmd 0x90 = DOWN|MOVE). Getting in stuns the survivor ~60 frames: no input polled until then.
+  HONK/GET OUT weren't confirmed end to end: the bots' random USE starts the car first. A test seat that can't press
+  USE on its own is the next step for that.
+- Open: two rare splits. (1) car7: right after a door leave, P2's copy alone went into the game's Loot/Status/Gear
+  screen and stayed there (split for good). Not reproduced in 3 reruns; nothing found that opens it on one copy
+  (Start is stripped from pads, focus is pinned at the sync, our panel code needs the party session). (2) A GET OUT
+  run split at 6237 (RNG plus zombie wander targets) right after P2 got back in, in rain. Not reproduced (each run
+  has its own seed).
+  Tools for the next time: every screen change in lockstep is now logged ("lockstep state: frame F: from -> to (popup),
+  game callers", online.cpp ls_state_switch, always on), and DRTC_TEST_RNG_RING=1 keeps every game-thread RNG draw
+  with its callers in a 1 MB ring that each copy writes to rng_ring.txt at its first split report (diff the two).
+  A loop of GET OUT runs with the ring was started and stopped (owner said finish up); run it again to catch (2).
+- Test switches added: DRTC_TEST_DRIVE=N[:D] (the driver, N frames after getting in, presses down D times then
+  holds USE; its log lines show actioncmd, the pad, menu count/selection/ticks, car state and stun).
+
 **2026-12-13: v0.6.13 released** (zip sha256 6b0dcd30e9348566452263f10afcfd7c3fb7af384cfc45780a0c845919e9a04b), on the owner's go:
 separate rooms, the particle RNG, the leave-timing fix, each player's own sound, shake, flash and rain. Update path
 0.6.12 -> 0.6.13 checked on install_test (setup done, --verify-helpers 0). No real two-PC session for this one yet.

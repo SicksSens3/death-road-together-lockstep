@@ -138,6 +138,12 @@ static void draw(){
     uint8_t saved[96];memcpy(saved,(void*)0x4d10c0,sizeof(saved));
     const float w=FN(0x404e00,float,void)(),u=*(float*)0x4d14ac;
     if(now)lsmenu::text("SPECTATING",w*.5f,16*u,u,1,1,1,.9f);
+    else if(kind==4){ // driving (ls_safe.h): the game's car menu is at the bottom; who'd be left behind
+        lsmenu::text("YOU'RE DRIVING",w*.5f,16*u,u,.55f,1,.55f,.95f);
+        const int out=ls_safe_out();int n=0,first=-1;for(int k=0;k<4;k++)if(out&(1<<k)){if(first<0)first=k;n++;}
+        char s[64];if(!n)snprintf(s,sizeof(s),"EVERYONE'S IN");else if(n==1)snprintf(s,sizeof(s),"PLAYER %d IS STILL OUT",first+1);else snprintf(s,sizeof(s),"%d PLAYERS ARE STILL OUT",n);
+        lsmenu::text(s,w*.5f,30*u,u*.7f,1,1,1,.8f);
+    }
     else if(kind){
         lsmenu::text(kind==3?"IN THE CAR - SPECTATING":"SAFE - SPECTATING",w*.5f,16*u,u,.55f,1,.55f,.95f);
         lsmenu::text(kind==3?"PRESS USE TO GET OUT":"PRESS USE TO GO BACK IN",w*.5f,30*u,u*.7f,1,1,1,.8f);

@@ -51,9 +51,8 @@ static int owner(const uint8_t *t){
 struct Swap{int lead,view,chara;float cam[9];};
 // before a thing's update (mission_game.h with_owner: its actions, a zombie's timers, a link followed): true if
 // swapped, and end() must follow
-static bool begin(uint8_t *t,Swap &s){
-    const int k=owner(t);if(k<0)return false;
-    auto me=thing_of(k);
+static bool begin_seat(int k,Swap &s){
+    auto me=thing_of(k);if(!me)return false;
     if(depth&&*(volatile int*)Lead==k&&*(volatile int*)View==me[4])return false; // (already: a link followed in their update)
     s.lead=*(volatile int*)Lead;s.view=*(volatile int*)View;s.chara=*(volatile int*)LeadChar;memcpy(s.cam,(const void*)Camera,sizeof(s.cam));
     if(!depth){real_lead=lead();real_view=s.view;}
@@ -61,6 +60,7 @@ static bool begin(uint8_t *t,Swap &s){
     *(volatile int*)Lead=k;*(volatile int*)View=me[4];*(volatile int*)LeadChar=*(const int*)(me+0x148);memcpy((void*)Camera,me+0x2c,8);
     return true;
 }
+static bool begin(uint8_t *t,Swap &s){const int k=owner(t);return k>=0&&begin_seat(k,s);}
 static void end(const Swap &s){
     *(volatile int*)Lead=s.lead;*(volatile int*)View=s.view;*(volatile int*)LeadChar=s.chara;memcpy((void*)Camera,s.cam,sizeof(s.cam));
     if(--depth==0&&relight){light_set(shown_light);relight=false;}
@@ -129,6 +129,24 @@ static uint8_t *__cdecl particle_new(){
     if(a>=ParticleArr&&a<ParticleArr+ParticleMax*ParticleSize){const int v=*(volatile int*)View;particle_room[(a-ParticleArr)/ParticleSize]=uint8_t(v>=0&&v<200?v:255);}
     return p;
 }
+// The car's menu (car-logic.df car-event: its lines are msgtickxy text, which is particles) while a player drives
+// (ls_safe.h): the car's timer runs as the driver (mission_game.h thing_timer), so `player` is them, and the lines it
+// makes are tagged with their seat: only their screen draws them (hide_particles). Made the same on every copy.
+static int menu_seat=-1;static uint8_t menu_of[ParticleMax];static int menu_id[ParticleMax]; // (seat+1, 0: everyone's; the particle's id then)
+static uint32_t menu_hid; // (tests: another player's menu lines skipped while drawing)
+template<class A> static int as_driver(int k,A action){
+    Swap s;auto me=thing_of(k);
+    const bool on=me&&!(lead()==k&&*(volatile int*)View==me[4])&&begin_seat(k,s);
+    const int was=menu_seat;menu_seat=k;
+    const int r=action();
+    menu_seat=was;if(on)end(s);return r;
+}
+// _game_float_text, from _word_xymsg (msgtickxy)
+static uint8_t *__cdecl xymsg_text(const char *s,float x,float y,int n){
+    auto p=FN(0x44f810,uint8_t*,const char*,float,float,int)(s,x,y,n);const uintptr_t a=uintptr_t(p);
+    if(a>=ParticleArr&&a<ParticleArr+ParticleMax*ParticleSize){const int i=int((a-ParticleArr)/ParticleSize);menu_of[i]=uint8_t(menu_seat+1);menu_id[i]=*(const int*)p;}
+    return p;
+}
 // _new_effect_ex (effect in eax, its flag in edx, priority in cl; the slot back in eax), from _synth_effect_ex
 // How loud: _thing_vol (0x44fb00) and _pos_vol (0x44fb70) give K/(d*d+K) for a spot's distance d from the camera (K
 // 10000 and 14400; 0 if it isn't in the shown room); a thing's sound is made only above 0.05 (_thing_sound_check: about
@@ -186,7 +204,8 @@ constexpr uintptr_t Flash=0x9d629c;static int flash,flash_drawn;static bool me_a
 static void flash_step(){
     auto t=thing_of(lsnet::me);const bool alive=lsnet::me>=0&&lsnet::me<4&&t&&!FN(0x45d0f0,int,const uint8_t*)(t);
     if(flash>0)flash--;
-    if(me_alive&&!alive){flash=15;static const bool tl=getenv("DRTC_TEST_ROOM_LOG")!=nullptr;if(tl)log_line("test: this PC's player died: its own red flash");}
+    // (dead, not gone: a player left behind by the car has no survivor any more, and didn't die)
+    if(me_alive&&!alive&&t){flash=15;static const bool tl=getenv("DRTC_TEST_ROOM_LOG")!=nullptr;if(tl)log_line("test: this PC's player died: its own red flash");}
     me_alive=alive;
 }
 static void shake_step(){ // once a walking frame, as _main_update_camera: above 0.05, a random offset up to it, then it decays
@@ -242,7 +261,10 @@ static void hide_particles(int room){
     hidden_n=0;
     for(int i=0;i<ParticleMax;i++){
         auto p=(uint8_t*)uintptr_t(ParticleArr+i*ParticleSize);const int id=*(int*)p;
-        if(id<0||!*(int*)(p+0xd4)||particle_room[i]==255||particle_room[i]==room)continue;
+        if(id<0)continue;
+        const bool theirs=menu_of[i]&&menu_id[i]==id&&menu_of[i]-1!=lsnet::me; // (another player's car menu)
+        if(!theirs&&(!*(int*)(p+0xd4)||particle_room[i]==255||particle_room[i]==room))continue;
+        if(theirs)menu_hid++;
         *(int*)p=~id;hidden_at[hidden_n]=uint16_t(i);hidden_id[hidden_n++]=id;hid++;
     }
 }
@@ -297,7 +319,7 @@ static void draw_end(){
     if(!drawn.on)return;drawn.on=false;
     light_set(drawn.light);FN(0x47d2e0,int,int)(drawn.map);*(volatile int*)View=drawn.view;
 }
-static void reset(){heard=-1;flash=0;me_alive=false;flash_swapped=false;shake=0;shake_at[0]=shake_at[1]=0;actor=nullptr;memset(have_seen,0,sizeof(have_seen));memset(particle_room,255,sizeof(particle_room));memset(fx_room,255,sizeof(fx_room));sound_room=255;depth=0;relight=false;}
+static void reset(){heard=-1;flash=0;me_alive=false;flash_swapped=false;shake=0;shake_at[0]=shake_at[1]=0;actor=nullptr;memset(have_seen,0,sizeof(have_seen));memset(particle_room,255,sizeof(particle_room));memset(menu_of,0,sizeof(menu_of));menu_seat=-1;memset(fx_room,255,sizeof(fx_room));sound_room=255;depth=0;relight=false;}
 static bool patch_call(uint32_t site,uint32_t expect,const void *to,const char *what){
     auto p=(uint8_t*)uintptr_t(site);int32_t rel;memcpy(&rel,p+1,4);
     if(p[0]!=0xE8||site+5+rel!=expect){char m[120];snprintf(m,sizeof(m),"lockstep rooms: %s not found",what);log_line(m);return false;}
@@ -318,6 +340,7 @@ static void install(){
     bool ok=patch_call(0x454c44,0x4548f0,(const void*)&switch_map,"the door's room switch"); // _game_follow_link
     ok&=patch_call(0x41f5b4,0x41efc0,(const void*)&particle_new,"particle (flash)");
     ok&=patch_call(0x41f8c0,0x41efc0,(const void*)&particle_new,"particle (sprite)");
+    ok&=patch_call(0x49833a,0x44f810,(const void*)&xymsg_text,"menu lines");
     ok&=patch_call(0x4090cd,0x408e10,(const void*)&new_effect,"sound slot");
     ok&=patch_call(0x40911b,0x408e10,(const void*)&new_effect,"sound slot (2)");
     ok&=patch_call(0x4577d2,0x4affe0,(const void*)&post_sounds,"sound post"); // _update (walking)

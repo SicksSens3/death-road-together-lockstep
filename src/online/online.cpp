@@ -309,7 +309,54 @@ static void ls_event_trace(const uint8_t *ev,bool ours){
     uint32_t w[6];memcpy(w,ev,sizeof(w));
     char line[160];snprintf(line,sizeof(line),"lockstep: ev f %u %s %x %x %x %x %x %x",f,ours?"ours":"real",w[0],w[2],w[3],w[4],w[5],*(const uint32_t*)(ev+24));log_line(line);
 }
+// The game catches its own crashes (signal handlers: "DEATH ERROR xN: RISKY CODE" is SIGSEGV, "BAD AT MATH" SIGFPE)
+// and goes back to the title, so nothing says where. The first few in the game's code or ours are logged here (where,
+// what it touched, the frame, the game's callers on the stack); then the game handles them as before.
+static LONG CALLBACK ls_crash_veh(EXCEPTION_POINTERS *e){
+    const auto *r=e->ExceptionRecord;const DWORD code=r->ExceptionCode;
+    if(code!=EXCEPTION_ACCESS_VIOLATION&&code!=EXCEPTION_INT_DIVIDE_BY_ZERO&&code!=EXCEPTION_ILLEGAL_INSTRUCTION)return EXCEPTION_CONTINUE_SEARCH;
+    const uint32_t eip=uint32_t(e->ContextRecord->Eip);HMODULE ours=nullptr,at=nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)&ls_crash_veh,&ours);
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCSTR)uintptr_t(eip),&at);
+    const bool game=eip>=0x401000&&eip<0x4d0000;if(!game&&(!at||at!=ours))return EXCEPTION_CONTINUE_SEARCH;
+    static volatile LONG logged;if(InterlockedIncrement(&logged)>4)return EXCEPTION_CONTINUE_SEARCH;
+    const char *what=code==EXCEPTION_ACCESS_VIOLATION?"access violation":code==EXCEPTION_INT_DIVIDE_BY_ZERO?"divide by zero":"illegal instruction";
+    const unsigned long kind=r->NumberParameters>=2?(unsigned long)r->ExceptionInformation[0]:0,addr=r->NumberParameters>=2?(unsigned long)r->ExceptionInformation[1]:0;
+    char line[400];int n=snprintf(line,sizeof(line),"crash: frame %u%s: %s at %s%08x (%s %08lx) eax %08lx ebx %08lx ecx %08lx edx %08lx esi %08lx edi %08lx, game callers",
+        lockstep::clock_state.frame,lockstep::in_render?" (drawing)":"",what,game?"":"dr_online+",game?eip:uint32_t(eip-uint32_t(uintptr_t(ours))),
+        kind==1?"writing":kind==8?"running":"reading",addr,(unsigned long)e->ContextRecord->Eax,(unsigned long)e->ContextRecord->Ebx,(unsigned long)e->ContextRecord->Ecx,
+        (unsigned long)e->ContextRecord->Edx,(unsigned long)e->ContextRecord->Esi,(unsigned long)e->ContextRecord->Edi);
+    auto sp=(const uint32_t*)uintptr_t(e->ContextRecord->Esp);
+    for(int k=0,c=0;k<256&&c<10&&n<380;k++){uint32_t v=sp[k];if(v>0x401005&&v<0x4d0000&&*(const uint8_t*)uintptr_t(v-5)==0xE8){n+=snprintf(line+n,sizeof(line)-n," %x",v);c++;}}
+    log_line(line);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+// Every change of the game's screen (_state_switch: pushes, pops, popups, switches) in lockstep is logged with the
+// frame and the game's callers: every copy must change screens at the same frames, so when a split shows nothing
+// else different, the logs say which code changed the screen on which copy.
+static void __cdecl ls_state_switch(void *to){
+    if(lockstep::clock_state.active){
+        char line[300];int n=snprintf(line,sizeof(line),"lockstep state: frame %u%s: %x -> %x (popup %x), game callers",lockstep::clock_state.frame,
+            lockstep::in_render?" (drawing)":"",*(volatile uint32_t*)0x4d1038,uint32_t(uintptr_t(to)),*(volatile uint32_t*)0x87b164);
+        auto sp=(const uint32_t*)__builtin_frame_address(0);
+        for(int k=0,c=0;k<160&&c<8&&n<280;k++){uint32_t v=sp[k];if(v>0x401005&&v<0x4d0000&&*(const uint8_t*)uintptr_t(v-5)==0xE8){n+=snprintf(line+n,sizeof(line)-n," %x",v);c++;}}
+        log_line(line);
+    }
+    ((void(__cdecl*)(void*))uintptr_t(0x406a00))(to);
+}
+static void ls_state_log_install(){
+    int done=0;
+    for(uint32_t site:{0x41bbceu,0x43e1edu,0x46d807u,0x46dae2u,0x4747cau,0x475d47u,0x479cd6u}){
+        auto p=(uint8_t*)uintptr_t(site);int32_t rel;memcpy(&rel,p+1,4);
+        if((p[0]!=0xE8&&p[0]!=0xE9)||site+5+rel!=0x406a00u)continue;
+        DWORD old;if(!VirtualProtect(p,5,PAGE_EXECUTE_READWRITE,&old))continue;
+        rel=int32_t(uint32_t(uintptr_t(&ls_state_switch))-(site+5));memcpy(p+1,&rel,4);
+        VirtualProtect(p,5,old,&old);FlushInstructionCache(GetCurrentProcess(),p,5);done++;
+    }
+    char line[80];snprintf(line,sizeof(line),"lockstep state: %d of 7 screen changes logged",done);log_line(line);
+}
 static void ls_rng_trace_start(){
+    static bool crash_log;if(!crash_log){crash_log=true;AddVectoredExceptionHandler(1,ls_crash_veh);ls_state_log_install();}
     const char *w=getenv("DRTC_LS_RNGTRACE");if(w)sscanf(w,"%u-%u",&ls_rng_from,&ls_rng_to);
     if(const char *b=getenv("DRTC_LS_BREAK"))ls_break=uint32_t(strtoul(b,nullptr,16));
     if(!ls_rng_to&&!ls_break)return;
