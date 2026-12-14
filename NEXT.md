@@ -1,6 +1,10 @@
 # Where we left off
 
-**2026-12-13 (later): each player's own screen finished; splits in heavy rain heal now. Unreleased (sicks/lockstep-v2).**
+**2026-12-13: v0.6.13 released** (zip sha256 6b0dcd30e9348566452263f10afcfd7c3fb7af384cfc45780a0c845919e9a04b), on the owner's go:
+separate rooms, the particle RNG, the leave-timing fix, each player's own sound, shake, flash and rain. Update path
+0.6.12 -> 0.6.13 checked on install_test (setup done, --verify-helpers 0). No real two-PC session for this one yet.
+
+**2026-12-13 (later): each player's own screen finished; splits in heavy rain heal now. Released in v0.6.13.**
 - Splits that never healed (the important one). A heavy-rain test (DRTC_TEST_RAIN=3) split once at frame 4938 and
   stayed split: a correction every 65 frames, split again each time. Cause: the particles' update (_particles_update,
   in the game's update) draws from the game's RNG (rain splashing near someone, smoke, blood and guts bits, kicked
