@@ -17,6 +17,8 @@ This is the **lockstep** version: every player's PC runs the real game, and all 
 
 5. **Press Play** on Death Road to Canada in Steam.
 
+   **Windows says "An Application Control policy has blocked this file"?** That's Windows 11's *Smart App Control*: it blocks the mod because the mod isn't code-signed. Open *Windows Security* → *App & browser control* → *Smart App Control settings*, set it to **Off**, and press Play again. The installer tells you at the end if your PC has it on. On most PCs it can't be turned back on without resetting Windows; Microsoft Defender keeps protecting the PC either way.
+
 This installs into the same place as the other Death Road Together and replaces it. **Everyone in a lobby needs this same version** (it shows in the top-left corner of the title screen).
 
 <details>

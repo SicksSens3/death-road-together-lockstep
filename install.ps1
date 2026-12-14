@@ -88,6 +88,17 @@ try{
     Say "  Death Road Together $version is installed." 'Green'
     Say '  Press Play on Death Road to Canada in Steam. Invite friends from the title screen.' 'Green'
     Say '  Later updates: a NEW UPDATE button shows in the bottom-right corner of the title screen.' 'Green'
+    # Windows 11 Smart App Control blocks programs that aren't code-signed, and the mod isn't: say so here rather
+    # than leave the player with Windows' error on Play. (VerifiedAndReputablePolicyState: 0 off, 1 on, 2 evaluation,
+    # which doesn't block.) Changing it is the player's call: it can't be turned back on without resetting Windows.
+    $sac=(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -Name VerifiedAndReputablePolicyState -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+    if($sac -eq 1){
+        Say ''
+        Say '  ONE MORE STEP: Windows 11 Smart App Control is on, and it will block the mod when you press Play' 'Yellow'
+        Say '  ("An Application Control policy has blocked this file"), because the mod is not code-signed.' 'Yellow'
+        Say '  To play: open Windows Security > App & browser control > Smart App Control settings, set it to Off.' 'Yellow'
+        Say '  It usually can''t be turned back on without resetting Windows; Microsoft Defender keeps protecting your PC.' 'Yellow'
+    }
 }catch{
     Say ''
     Say "  Couldn't install: $($_.Exception.Message)" 'Red'

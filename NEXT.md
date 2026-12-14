@@ -3,6 +3,11 @@
 **2026-12-13: v0.6.14 released** (zip sha256 d6bbf85ff76f60b7d7bba3e020756e2ca4836ecf225b896b7167f41a482efe87), on the owner's go:
 the car driver and leaving people behind (entry below). Update path 0.6.13 -> 0.6.14 checked on install_test (setup
 done, --verify-helpers 0). HONK / GET OUT still not bot-confirmed end to end; no real two-PC session for this one yet.
+After the release: install.ps1 warns at the end when Windows 11 Smart App Control is on (registry
+CI\Policy VerifiedAndReputablePolicyState 1; it blocks the unsigned mod on Play with 0x11C7), and README install
+step 5 says how to turn it off. The install.ps1 attached to v0.6.14 is still the old one: the one-click .cmd
+downloads it from the latest release, so it reaches players by re-uploading it or with the next release. The
+repo's front page shows main's README, which is the old (legacy) one; main is an ancestor of sicks/lockstep-v2.
 
 **2026-12-13 (night): the car belongs to whoever gets in first; drivers can leave people behind. Released in v0.6.14.**
 Owner asked: P2 gets in the car, has full control (start, honk,
