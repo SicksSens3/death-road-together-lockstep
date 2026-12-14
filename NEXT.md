@@ -1,7 +1,11 @@
 # Where we left off
 
-**2026-12-13 (night): the car belongs to whoever gets in first; drivers can leave people behind. Not released.**
-Source only (committed, not built into a release). Owner asked: P2 gets in the car, has full control (start, honk,
+**2026-12-13: v0.6.14 released** (zip sha256 d6bbf85ff76f60b7d7bba3e020756e2ca4836ecf225b896b7167f41a482efe87), on the owner's go:
+the car driver and leaving people behind (entry below). Update path 0.6.13 -> 0.6.14 checked on install_test (setup
+done, --verify-helpers 0). HONK / GET OUT still not bot-confirmed end to end; no real two-PC session for this one yet.
+
+**2026-12-13 (night): the car belongs to whoever gets in first; drivers can leave people behind. Released in v0.6.14.**
+Owner asked: P2 gets in the car, has full control (start, honk,
 floor it, get out) and can drive off without P1 ("a troll, but seamless").
 - Driver (ls_safe.h): the first living player inside the car drives (ls_safe driver(): seat kind Car, inside, earliest
   `since`). While someone drives, the lead is theirs (set_leader), so the game's own car menu (car-logic.df, minimenu:
